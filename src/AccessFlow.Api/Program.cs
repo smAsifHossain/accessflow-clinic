@@ -3,6 +3,7 @@ using AccessFlow.Application;
 using AccessFlow.Infrastructure.Identity;
 using AccessFlow.Infrastructure.MachineLearning;
 using AccessFlow.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -101,7 +102,15 @@ app.Use(async (context, next) =>
 {
     if (context.User.Identity?.IsAuthenticated == true)
     {
-        await SessionManager.TouchAsync(context);
+        var validSession = await SessionManager.ValidateAndTouchAsync(context);
+        if (!validSession)
+        {
+            await context.SignOutAsync(IdentityConstants.ApplicationScheme);
+            context.Response.Cookies.Delete("afsid");
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsJsonAsync(new { message = "Your session is no longer active. Sign in again." });
+            return;
+        }
     }
     await next();
 });

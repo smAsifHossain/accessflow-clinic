@@ -59,6 +59,19 @@ public sealed class ApiWorkflowTests(AccessFlowApiFactory factory) : IClassFixtu
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
+
+    [Fact]
+    public async Task EmptyCredentialsAreRejectedWithoutADataLeak()
+    {
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("X-AccessFlow-Request", "integration-test");
+
+        var response = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest(string.Empty, string.Empty));
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Contains("Email or password is incorrect", body, StringComparison.Ordinal);
+    }
 }
 
 public sealed class AppointmentLifecycleTests(AccessFlowApiFactory factory) : IClassFixture<AccessFlowApiFactory>
@@ -132,6 +145,87 @@ public sealed class AppointmentLifecycleTests(AccessFlowApiFactory factory) : IC
             DemoDataSeeder.AdminEmail,
             DemoDataSeeder.DemoPassword));
         login.EnsureSuccessStatusCode();
+        return client;
+    }
+}
+
+public sealed class SessionRevocationTests(AccessFlowApiFactory factory) : IClassFixture<AccessFlowApiFactory>
+{
+    [Fact]
+    public async Task RevokingAnotherSessionInvalidatesItsAuthenticationCookie()
+    {
+        using var firstClient = await CreateStaffClientAsync();
+        using var secondClient = await CreateStaffClientAsync();
+        var sessions = await firstClient.GetFromJsonAsync<List<SessionResponse>>("/api/auth/sessions");
+        var otherSession = sessions!.Single(session => !session.IsCurrent);
+
+        var revoke = await firstClient.DeleteAsync($"/api/auth/sessions/{otherSession.Id}");
+        var rejected = await secondClient.GetAsync("/api/auth/me");
+
+        Assert.Equal(HttpStatusCode.OK, revoke.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+    }
+
+    private async Task<HttpClient> CreateStaffClientAsync()
+    {
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        client.DefaultRequestHeaders.Add("X-AccessFlow-Request", "integration-test");
+        var login = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest(
+            DemoDataSeeder.AdminEmail,
+            DemoDataSeeder.DemoPassword));
+        login.EnsureSuccessStatusCode();
+        return client;
+    }
+}
+
+public sealed class PasswordRecoveryTests(AccessFlowApiFactory factory) : IClassFixture<AccessFlowApiFactory>
+{
+    [Fact]
+    public async Task PasswordResetRevokesSessionsAndReplacesTheCredential()
+    {
+        const string newPassword = "NewAccessFlow!2026";
+        using var authenticatedClient = await CreateStaffClientAsync();
+        var forgot = await authenticatedClient.PostAsJsonAsync(
+            "/api/auth/forgot-password",
+            new ForgotPasswordRequest(DemoDataSeeder.AdminEmail));
+        var inbox = await authenticatedClient.GetFromJsonAsync<List<DemoEmailResponse>>("/api/demo/inbox");
+        var token = inbox!.First(message => message.ActionToken is not null).ActionToken!;
+
+        var reset = await authenticatedClient.PostAsJsonAsync(
+            "/api/auth/reset-password",
+            new ResetPasswordRequest(DemoDataSeeder.AdminEmail, token, newPassword));
+        var revokedSession = await authenticatedClient.GetAsync("/api/auth/me");
+
+        using var oldPasswordClient = NewClient();
+        var oldPassword = await oldPasswordClient.PostAsJsonAsync("/api/auth/login", new LoginRequest(
+            DemoDataSeeder.AdminEmail,
+            DemoDataSeeder.DemoPassword));
+        using var newPasswordClient = NewClient();
+        var newPasswordLogin = await newPasswordClient.PostAsJsonAsync("/api/auth/login", new LoginRequest(
+            DemoDataSeeder.AdminEmail,
+            newPassword));
+
+        Assert.Equal(HttpStatusCode.OK, forgot.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, revokedSession.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, oldPassword.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, newPasswordLogin.StatusCode);
+    }
+
+    private async Task<HttpClient> CreateStaffClientAsync()
+    {
+        var client = NewClient();
+        var login = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest(
+            DemoDataSeeder.AdminEmail,
+            DemoDataSeeder.DemoPassword));
+        login.EnsureSuccessStatusCode();
+        return client;
+    }
+
+    private HttpClient NewClient()
+    {
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
+        client.DefaultRequestHeaders.Add("X-AccessFlow-Request", "integration-test");
         return client;
     }
 }

@@ -64,8 +64,8 @@ The single-node `-m:1` option avoids concurrent MSBuild worker restrictions in c
 ## Implemented local workflows
 
 - Register a patient account; sign in and out with secure Identity cookies.
-- Request a password reset through the local demo inbox.
-- Track active sessions and revoke another session.
+- Request and complete a password reset through the local demo inbox; success revokes existing sessions.
+- Track active sessions, mask stored network details in the UI, and revoke one or all other devices.
 - Review upcoming appointments, status, providers, and versioned risk predictions.
 - Inspect human-readable factors behind each attendance-risk score.
 - Create and reschedule appointments with provider collision checks and immediate ML rescoring.

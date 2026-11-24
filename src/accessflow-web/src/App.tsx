@@ -1,9 +1,9 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from 'react'
 import { api, ApiError } from './api'
-import type { Appointment, Dashboard, ModelStatus, Offer, Provider, User, VisitType, WaitlistEntry } from './types'
+import type { Appointment, Dashboard, DemoEmail, ModelStatus, Offer, Provider, Session, User, VisitType, WaitlistEntry } from './types'
 
-type AuthMode = 'login' | 'register' | 'forgot'
-type View = 'overview' | 'schedule' | 'waitlist' | 'model'
+type AuthMode = 'login' | 'register' | 'forgot' | 'reset'
+type View = 'overview' | 'schedule' | 'waitlist' | 'model' | 'account'
 type IconName = 'grid' | 'calendar' | 'users' | 'spark' | 'logout' | 'refresh' | 'clock' | 'arrow' | 'shield' | 'mail' | 'check' | 'close'
 
 const iconPaths: Record<IconName, ReactNode> = {
@@ -38,6 +38,7 @@ export default function App() {
   const [selected, setSelected] = useState<Appointment | null>(null)
   const [createModal, setCreateModal] = useState<'appointment' | 'waitlist' | null>(null)
   const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null)
+  const [resetIntent, setResetIntent] = useState<{ email: string; token: string } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
 
   const loadDashboard = useCallback(async (currentUser: User) => {
@@ -75,7 +76,7 @@ export default function App() {
   }, [toast])
 
   if (booting) return <LoadingScreen />
-  if (!user) return <AuthScreen onAuthenticated={async (authenticated) => { setUser(authenticated); await loadDashboard(authenticated) }} />
+  if (!user) return <AuthScreen initialReset={resetIntent} onResetComplete={() => setResetIntent(null)} onAuthenticated={async (authenticated) => { setResetIntent(null); setUser(authenticated); await loadDashboard(authenticated) }} />
   if (!dashboard) return <PatientHome user={user} onLogout={() => setUser(null)} />
 
   const refresh = async () => {
@@ -109,6 +110,14 @@ export default function App() {
     setModelStatus(null)
   }
 
+  const beginPasswordReset = async (email: string, token: string) => {
+    await api.logout()
+    setResetIntent({ email, token })
+    setUser(null)
+    setDashboard(null)
+    setModelStatus(null)
+  }
+
   return (
     <div className="app-shell">
       <Sidebar view={view} setView={setView} user={user} onLogout={logout} />
@@ -119,6 +128,7 @@ export default function App() {
           {view === 'schedule' && <Schedule appointments={dashboard.appointments} onCreate={() => setCreateModal('appointment')} onSelect={setSelected} onConfirm={(item) => void mutate(() => api.confirmAppointment(item.id))} onCancel={(item) => void mutate(() => api.cancelAppointment(item.id, 'Cancelled by clinic operations'))} />}
           {view === 'waitlist' && <WaitlistPanel entries={dashboard.waitlist} offers={dashboard.offers} onCreate={() => setCreateModal('waitlist')} onAccept={(offer) => void mutate(() => api.acceptOffer(offer.publicToken))} onDecline={(offer) => void mutate(() => api.declineOffer(offer.publicToken))} />}
           {view === 'model' && <ModelPanel dashboard={dashboard} modelStatus={modelStatus} />}
+          {view === 'account' && <AccountPanel user={user} onUseReset={(email, token) => void beginPasswordReset(email, token)} />}
         </div>
       </main>
       {selected && <RiskDrawer appointment={selected} onClose={() => setSelected(null)} onConfirm={() => void mutate(() => api.confirmAppointment(selected.id))} onReschedule={() => { setRescheduleTarget(selected); setSelected(null) }} onCheckIn={() => void mutate(() => api.checkInAppointment(selected.id))} onComplete={() => void mutate(() => api.completeAppointment(selected.id))} onNoShow={() => void mutate(() => api.markNoShow(selected.id))} />}
@@ -138,11 +148,12 @@ function BrandMark({ compact = false }: { compact?: boolean }) {
   return <div className={`brand ${compact ? 'brand-compact' : ''}`}><span className="brand-mark"><i /><i /><i /></span><span>AccessFlow</span></div>
 }
 
-function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => Promise<void> }) {
-  const [mode, setMode] = useState<AuthMode>('login')
+function AuthScreen({ initialReset, onResetComplete, onAuthenticated }: { initialReset: { email: string; token: string } | null; onResetComplete: () => void; onAuthenticated: (user: User) => Promise<void> }) {
+  const [mode, setMode] = useState<AuthMode>(initialReset ? 'reset' : 'login')
   const [fullName, setFullName] = useState('')
-  const [email, setEmail] = useState('admin@accessflow.local')
-  const [password, setPassword] = useState('AccessFlow!2026')
+  const [email, setEmail] = useState(initialReset?.email ?? 'admin@accessflow.local')
+  const [password, setPassword] = useState(initialReset ? '' : 'AccessFlow!2026')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [remember, setRemember] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -157,6 +168,15 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => Prom
       if (mode === 'forgot') {
         const result = await api.forgotPassword(email)
         setSuccess(`${result.message} In local mode, clinic staff can inspect the demo inbox.`)
+      } else if (mode === 'reset') {
+        if (!initialReset) throw new ApiError(400, 'The reset action is no longer available.')
+        if (password !== confirmPassword) throw new ApiError(400, 'The new passwords do not match.')
+        const result = await api.resetPassword(email, initialReset.token, password)
+        setMode('login')
+        setPassword('')
+        setConfirmPassword('')
+        setSuccess(result.message)
+        onResetComplete()
       } else {
         const authenticated = mode === 'login'
           ? await api.login(email, password, remember)
@@ -189,21 +209,22 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => Prom
       <section className="auth-panel">
         <form className="auth-card" onSubmit={submit}>
           <div className="mobile-brand"><BrandMark compact /></div>
-          {mode !== 'forgot' && <div className="auth-tabs"><button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>Sign in</button><button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>Create account</button></div>}
+          {(mode === 'login' || mode === 'register') && <div className="auth-tabs"><button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>Sign in</button><button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>Create account</button></div>}
           <div className="auth-heading">
-            <span className="eyebrow">{mode === 'forgot' ? 'Account recovery' : mode === 'register' ? 'Patient access' : 'Welcome back'}</span>
-            <h2>{mode === 'forgot' ? 'Reset your password' : mode === 'register' ? 'Create your account' : 'Continue to your workspace'}</h2>
-            <p>{mode === 'forgot' ? 'We’ll create a secure reset message if the account exists.' : mode === 'register' ? 'Register for the patient portal in less than a minute.' : 'Use the local demo account or your registered credentials.'}</p>
+            <span className="eyebrow">{mode === 'reset' ? 'Secure reset' : mode === 'forgot' ? 'Account recovery' : mode === 'register' ? 'Patient access' : 'Welcome back'}</span>
+            <h2>{mode === 'reset' ? 'Choose a new password' : mode === 'forgot' ? 'Reset your password' : mode === 'register' ? 'Create your account' : 'Continue to your workspace'}</h2>
+            <p>{mode === 'reset' ? 'Use at least 10 characters with upper and lowercase letters, a number, and a symbol.' : mode === 'forgot' ? 'We’ll create a secure reset message if the account exists.' : mode === 'register' ? 'Register for the patient portal in less than a minute.' : 'Use the local demo account or your registered credentials.'}</p>
           </div>
           {mode === 'register' && <Field label="Full name"><input value={fullName} onChange={(event) => setFullName(event.target.value)} autoComplete="name" placeholder="Alex Morgan" required /></Field>}
-          <Field label="Email address"><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" placeholder="you@clinic.org" required /></Field>
-          {mode !== 'forgot' && <Field label="Password"><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} required /></Field>}
+          <Field label="Email address"><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" placeholder="you@clinic.org" readOnly={mode === 'reset'} required /></Field>
+          {(mode === 'login' || mode === 'register') && <Field label="Password"><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} required /></Field>}
+          {mode === 'reset' && <><Field label="New password"><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" minLength={10} required /></Field><Field label="Confirm new password"><input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" minLength={10} required /></Field></>}
           {mode === 'login' && <div className="form-options"><label className="check-label"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} /><span>Keep me signed in</span></label><button type="button" className="link-button" onClick={() => setMode('forgot')}>Forgot password?</button></div>}
           {error && <div className="form-message error">{error}</div>}
           {success && <div className="form-message success">{success}</div>}
-          <button className="primary-button full" disabled={busy}>{busy ? 'Please wait…' : mode === 'forgot' ? 'Create reset message' : mode === 'register' ? 'Create account' : 'Sign in'}<Icon name="arrow" /></button>
+          <button className="primary-button full" disabled={busy}>{busy ? 'Please wait…' : mode === 'reset' ? 'Update password' : mode === 'forgot' ? 'Create reset message' : mode === 'register' ? 'Create account' : 'Sign in'}<Icon name="arrow" /></button>
           {mode === 'login' && <div className="demo-credentials"><span>Local demo</span><button type="button" onClick={() => { setEmail('admin@accessflow.local'); setPassword('AccessFlow!2026') }}>Use administrator credentials</button><code>admin@accessflow.local · AccessFlow!2026</code></div>}
-          {mode === 'forgot' && <button type="button" className="back-button" onClick={() => setMode('login')}>← Back to sign in</button>}
+          {(mode === 'forgot' || mode === 'reset') && <button type="button" className="back-button" onClick={() => { setMode('login'); onResetComplete() }}>← Back to sign in</button>}
         </form>
       </section>
     </div>
@@ -225,6 +246,7 @@ function Sidebar({ view, setView, user, onLogout }: { view: View; setView: (view
     { id: 'schedule', label: 'Schedule', icon: 'calendar' },
     { id: 'waitlist', label: 'Waitlist', icon: 'users' },
     { id: 'model', label: 'Model insights', icon: 'spark' },
+    { id: 'account', label: 'Account', icon: 'shield' },
   ]
   return <aside className="sidebar"><BrandMark compact /><nav>{items.map((item) => <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}><Icon name={item.icon} /><span>{item.label}</span>{item.id === 'waitlist' && <i>3</i>}</button>)}</nav><div className="sidebar-bottom"><div className="workspace-pill"><span className="avatar">{initials(user.fullName)}</span><div><strong>{user.fullName}</strong><small>{user.roles[0]}</small></div></div><button className="logout-button" title="Sign out" onClick={() => void onLogout()}><Icon name="logout" /></button></div></aside>
 }
@@ -294,6 +316,57 @@ function ModelPanel({ dashboard, modelStatus }: { dashboard: Dashboard; modelSta
   const distribution = ['Low', 'Medium', 'High'].map((level) => ({ level, count: dashboard.appointments.filter((item) => item.riskLevel === level).length }))
   const modelLive = modelStatus?.available === true
   return <><section className="page-heading compact"><div><span className="eyebrow">Prediction service</span><h1>Model insights</h1><p>Transparent signals, versioned outputs, and human-controlled interventions.</p></div><span className="model-chip"><i /> {modelStatus?.modelVersion ?? 'checking model…'}</span></section><div className="two-column model-columns"><section className="panel model-card"><span className="eyebrow">Current local model</span><h2>{modelLive ? 'ML.NET LightGBM inference is live' : 'Explainable fallback remains active'}</h2><p>{modelLive ? 'A trained LightGBM classifier is loaded by the dedicated .NET inference service. It scores booking lead time, attendance history, confirmation state, and appointment hour while the API preserves human-readable intervention factors.' : 'The API automatically uses its deterministic logistic baseline when the model process is unavailable. This keeps scheduling operational while surfacing the serving state to staff.'}</p><div className="model-facts"><div><span>Model</span><strong>{modelStatus?.modelVersion ?? 'Loading'}</strong></div><div><span>Thresholds</span><strong>28% · 55%</strong></div><div><span>Serving</span><strong>{modelStatus?.servingMode ?? 'Checking…'}</strong></div><div><span>Fallback</span><strong>Automatic · deterministic</strong></div></div></section><section className="panel distribution-card"><PanelHeading title="Upcoming risk distribution" subtitle="Live scores from the next seven days" />{distribution.map((item) => <div className="distribution-row" key={item.level}><span>{item.level}</span><div><i className={item.level.toLowerCase()} style={{ width: `${Math.max(7, item.count / Math.max(1, dashboard.appointments.length) * 100)}%` }} /></div><strong>{item.count}</strong></div>)}<p className="model-note"><Icon name="shield" size={17} /> Predictions support staff decisions; they never cancel, deny, or overbook automatically.</p></section></div></>
+}
+
+function AccountPanel({ user, onUseReset }: { user: User; onUseReset: (email: string, token: string) => void }) {
+  const [sessions, setSessions] = useState<Session[]>([])
+  const [messages, setMessages] = useState<DemoEmail[]>([])
+  const [busy, setBusy] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = async () => {
+    setError(null)
+    try {
+      const [sessionData, emailData] = await Promise.all([api.sessions(), api.demoInbox()])
+      setSessions(sessionData)
+      setMessages(emailData)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Account security data could not be loaded.')
+    }
+  }
+
+  useEffect(() => { void load() }, [])
+
+  const revoke = async (session: Session) => {
+    setBusy(session.id)
+    setNotice(null)
+    try {
+      const result = await api.revokeSession(session.id)
+      setNotice(result.message)
+      await load()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The session could not be revoked.')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const revokeOthers = async () => {
+    setBusy('others')
+    setNotice(null)
+    try {
+      const result = await api.revokeOtherSessions()
+      setNotice(result.message)
+      await load()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Other sessions could not be revoked.')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return <><section className="page-heading compact"><div><span className="eyebrow">Account security</span><h1>Sessions & local inbox</h1><p>Review signed-in devices and exercise the complete password-recovery workflow.</p></div><button className="secondary-button" onClick={() => void load()}><Icon name="refresh" /> Refresh</button></section>{error && <div className="form-message error">{error}</div>}{notice && <div className="form-message success">{notice}</div>}<div className="two-column account-columns"><section className="panel account-card"><div className="account-card-heading"><div><span className="eyebrow">Active sessions</span><h2>{user.fullName}</h2><p>{user.email}</p></div><span className="security-mark"><Icon name="shield" /></span></div><div className="session-list">{sessions.map((session) => <div className="session-row" key={session.id}><span className="session-icon"><Icon name="shield" size={16} /></span><div><strong>{session.device}{session.isCurrent && <i>Current</i>}</strong><span>{session.ipAddress} · Last active {dateTime.format(new Date(session.lastSeenAtUtc))}</span><small>Created {dateTime.format(new Date(session.createdAtUtc))}</small></div>{session.isCurrent ? <span className="current-session">This device</span> : <button className="small-quiet" disabled={busy === session.id} onClick={() => void revoke(session)}>{busy === session.id ? 'Revoking…' : 'Revoke'}</button>}</div>)}</div><button className="danger-button" disabled={busy === 'others' || sessions.every((session) => session.isCurrent)} onClick={() => void revokeOthers()}>{busy === 'others' ? 'Revoking…' : 'Revoke all other sessions'}</button></section><section className="panel account-card"><div className="account-card-heading"><div><span className="eyebrow">Local demo inbox</span><h2>Security messages</h2><p>Tokens are exposed here only for the synthetic local environment.</p></div><span className="security-mark"><Icon name="mail" /></span></div><div className="inbox-list">{messages.length === 0 ? <EmptyState icon="mail" title="Inbox is empty" text="Request a password reset to create a local security message." /> : messages.slice(0, 8).map((message) => <article className="email-row" key={message.id}><div><span>{message.recipient}</span><small>{dateTime.format(new Date(message.createdAtUtc))}</small></div><strong>{message.subject}</strong><p>{message.body}</p>{message.actionToken && <button className="small-primary" onClick={() => onUseReset(message.recipient, message.actionToken!)}>Use password-reset action</button>}</article>)}</div></section></div></>
 }
 
 function RiskDrawer({ appointment, onClose, onConfirm, onReschedule, onCheckIn, onComplete, onNoShow }: { appointment: Appointment; onClose: () => void; onConfirm: () => void; onReschedule: () => void; onCheckIn: () => void; onComplete: () => void; onNoShow: () => void }) {

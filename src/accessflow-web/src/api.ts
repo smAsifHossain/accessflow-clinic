@@ -1,4 +1,4 @@
-import type { ApiErrorShape, Dashboard, ModelStatus, Provider, User, VisitType } from './types'
+import type { ApiErrorShape, Dashboard, DemoEmail, ModelStatus, Provider, Session, User, VisitType } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -45,6 +45,14 @@ export const api = {
   logout: () => request<{ message: string }>('/api/auth/logout', { method: 'POST' }),
   forgotPassword: (email: string) =>
     request<{ message: string }>('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
+  resetPassword: (email: string, token: string, newPassword: string) =>
+    request<{ message: string }>('/api/auth/reset-password', { method: 'POST', body: JSON.stringify({ email, token, newPassword }) }),
+  sessions: () => request<Session[]>('/api/auth/sessions'),
+  revokeSession: (id: string) =>
+    request<{ message: string }>(`/api/auth/sessions/${id}`, { method: 'DELETE' }),
+  revokeOtherSessions: () =>
+    request<{ message: string }>('/api/auth/sessions', { method: 'DELETE' }),
+  demoInbox: () => request<DemoEmail[]>('/api/demo/inbox'),
   dashboard: () => request<Dashboard>('/api/dashboard'),
   modelStatus: () => request<ModelStatus>('/api/model/status'),
   providers: () => request<Provider[]>('/api/providers'),

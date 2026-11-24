@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -95,17 +96,28 @@ internal static class SessionManager
         });
     }
 
-    internal static async Task TouchAsync(HttpContext context)
+    internal static async Task<bool> ValidateAndTouchAsync(HttpContext context)
     {
-        if (!context.Request.Cookies.TryGetValue("afsid", out var token)) return;
+        var userId = context.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (userId is null || !context.Request.Cookies.TryGetValue("afsid", out var token)) return false;
+
         var db = context.RequestServices.GetRequiredService<AccessFlowDbContext>();
         var tokenHash = Hash(token);
-        var session = await db.UserSessions.SingleOrDefaultAsync(x => x.TokenHash == tokenHash && x.RevokedAtUtc == null);
-        if (session is not null && session.LastSeenAtUtc < DateTimeOffset.UtcNow.AddMinutes(-1))
+        var session = await db.UserSessions.SingleOrDefaultAsync(x => x.TokenHash == tokenHash);
+        if (session is null
+            || session.UserId != userId
+            || session.RevokedAtUtc is not null
+            || session.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+        {
+            return false;
+        }
+
+        if (session.LastSeenAtUtc < DateTimeOffset.UtcNow.AddMinutes(-1))
         {
             session.LastSeenAtUtc = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync();
         }
+        return true;
     }
 
     internal static async Task RevokeCurrentAsync(HttpContext context, AccessFlowDbContext db)

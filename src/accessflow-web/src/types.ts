@@ -88,6 +88,24 @@ export interface VisitType {
   durationMinutes: number
 }
 
+export interface Session {
+  id: string
+  device: string
+  ipAddress: string
+  createdAtUtc: string
+  lastSeenAtUtc: string
+  isCurrent: boolean
+}
+
+export interface DemoEmail {
+  id: string
+  recipient: string
+  subject: string
+  body: string
+  actionToken?: string
+  createdAtUtc: string
+}
+
 export interface ApiErrorShape {
   title?: string
   detail?: string

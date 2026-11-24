@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Net.Mail;
 using AccessFlow.Contracts;
 using AccessFlow.Domain;
 using AccessFlow.Infrastructure.Identity;
@@ -19,6 +20,7 @@ internal static class AuthEndpoints
         auth.MapPost("/logout", LogoutAsync).RequireAuthorization();
         auth.MapGet("/me", MeAsync).RequireAuthorization();
         auth.MapGet("/sessions", SessionsAsync).RequireAuthorization();
+        auth.MapDelete("/sessions", RevokeOtherSessionsAsync).RequireAuthorization();
         auth.MapDelete("/sessions/{id:guid}", RevokeSessionAsync).RequireAuthorization();
         auth.MapPost("/forgot-password", ForgotPasswordAsync);
         auth.MapPost("/reset-password", ResetPasswordAsync);
@@ -34,6 +36,16 @@ internal static class AuthEndpoints
         if (string.IsNullOrWhiteSpace(request.FullName) || request.FullName.Trim().Length < 2)
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["fullName"] = ["Enter your full name."] });
+        }
+        if (string.IsNullOrWhiteSpace(request.Email)
+            || request.Email.Trim().Length > 180
+            || !MailAddress.TryCreate(request.Email.Trim(), out _))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["email"] = ["Enter a valid email address."] });
+        }
+        if (string.IsNullOrEmpty(request.Password))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["password"] = ["Enter a password."] });
         }
 
         var normalizedEmail = request.Email.Trim().ToLowerInvariant();
@@ -72,6 +84,10 @@ internal static class AuthEndpoints
         AccessFlowDbContext db,
         HttpContext context)
     {
+        if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrEmpty(request.Password))
+        {
+            return Results.Problem(statusCode: 401, title: "Sign-in failed", detail: "Email or password is incorrect.");
+        }
         var user = await userManager.FindByEmailAsync(request.Email.Trim());
         if (user is null)
         {
@@ -119,19 +135,55 @@ internal static class AuthEndpoints
         var sessions = active
             .Where(x => x.ExpiresAtUtc > DateTimeOffset.UtcNow)
             .OrderByDescending(x => x.LastSeenAtUtc)
-            .Select(x => new SessionResponse(x.Id, x.Device, x.IpAddress, x.CreatedAtUtc, x.LastSeenAtUtc, x.TokenHash == currentHash))
+            .Select(x => new SessionResponse(x.Id, x.Device, DescribeNetwork(x.IpAddress), x.CreatedAtUtc, x.LastSeenAtUtc, x.TokenHash == currentHash))
             .ToList();
         return Results.Ok(sessions);
     }
 
-    private static async Task<IResult> RevokeSessionAsync(Guid id, ClaimsPrincipal principal, AccessFlowDbContext db)
+    private static async Task<IResult> RevokeSessionAsync(
+        Guid id,
+        ClaimsPrincipal principal,
+        AccessFlowDbContext db,
+        HttpContext context,
+        SignInManager<ApplicationUser> signInManager)
     {
         var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier)!;
         var session = await db.UserSessions.SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId);
         if (session is null) return Results.NotFound();
+        if (session.RevokedAtUtc is not null)
+        {
+            return Results.Ok(new MessageResponse("Session was already revoked."));
+        }
+
+        var currentHash = context.Request.Cookies.TryGetValue("afsid", out var token)
+            ? SessionManager.Hash(token)
+            : string.Empty;
+        var isCurrent = session.TokenHash == currentHash;
         session.RevokedAtUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync();
-        return Results.NoContent();
+        if (isCurrent)
+        {
+            await signInManager.SignOutAsync();
+            context.Response.Cookies.Delete("afsid");
+            return Results.Ok(new MessageResponse("Current session revoked. You have been signed out."));
+        }
+        return Results.Ok(new MessageResponse("Session revoked."));
+    }
+
+    private static async Task<IResult> RevokeOtherSessionsAsync(ClaimsPrincipal principal, AccessFlowDbContext db, HttpContext context)
+    {
+        var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier)!;
+        var currentHash = context.Request.Cookies.TryGetValue("afsid", out var token)
+            ? SessionManager.Hash(token)
+            : string.Empty;
+        var sessions = await db.UserSessions
+            .Where(x => x.UserId == userId && x.RevokedAtUtc == null && x.TokenHash != currentHash)
+            .ToListAsync();
+        foreach (var session in sessions) session.RevokedAtUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        return Results.Ok(new MessageResponse(sessions.Count == 0
+            ? "No other active sessions were found."
+            : $"Revoked {sessions.Count} other active session{(sessions.Count == 1 ? string.Empty : "s")}."));
     }
 
     private static async Task<IResult> ForgotPasswordAsync(
@@ -139,7 +191,9 @@ internal static class AuthEndpoints
         UserManager<ApplicationUser> userManager,
         AccessFlowDbContext db)
     {
-        var user = await userManager.FindByEmailAsync(request.Email.Trim());
+        var user = string.IsNullOrWhiteSpace(request.Email)
+            ? null
+            : await userManager.FindByEmailAsync(request.Email.Trim());
         if (user is not null)
         {
             var token = await userManager.GeneratePasswordResetTokenAsync(user);
@@ -155,17 +209,36 @@ internal static class AuthEndpoints
         return Results.Ok(new MessageResponse("If an account exists, a password reset message has been created."));
     }
 
-    private static async Task<IResult> ResetPasswordAsync(ResetPasswordRequest request, UserManager<ApplicationUser> userManager)
+    private static async Task<IResult> ResetPasswordAsync(
+        ResetPasswordRequest request,
+        UserManager<ApplicationUser> userManager,
+        AccessFlowDbContext db)
     {
+        if (string.IsNullOrWhiteSpace(request.Email)
+            || string.IsNullOrWhiteSpace(request.Token)
+            || string.IsNullOrEmpty(request.NewPassword))
+        {
+            return Results.Problem(statusCode: 400, title: "Reset failed", detail: "The reset link is invalid or expired.");
+        }
         var user = await userManager.FindByEmailAsync(request.Email.Trim());
         if (user is null)
         {
             return Results.Problem(statusCode: 400, title: "Reset failed", detail: "The reset link is invalid or expired.");
         }
         var result = await userManager.ResetPasswordAsync(user, request.Token, request.NewPassword);
-        return result.Succeeded
-            ? Results.Ok(new MessageResponse("Password updated. You can now sign in."))
-            : Results.ValidationProblem(ToErrors(result));
+        if (!result.Succeeded) return Results.ValidationProblem(ToErrors(result));
+
+        var activeSessions = await db.UserSessions.Where(x => x.UserId == user.Id && x.RevokedAtUtc == null).ToListAsync();
+        foreach (var session in activeSessions) session.RevokedAtUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        return Results.Ok(new MessageResponse("Password updated. All existing sessions were revoked; you can now sign in."));
+    }
+
+    private static string DescribeNetwork(string address)
+    {
+        if (address is "127.0.0.1" or "::1" or "local") return "Local device";
+        var segments = address.Split('.');
+        return segments.Length == 4 ? $"{segments[0]}.{segments[1]}.*.*" : "Private network";
     }
 
     private static Dictionary<string, string[]> ToErrors(IdentityResult result) => result.Errors
