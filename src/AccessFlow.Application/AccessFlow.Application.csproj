@@ -1,0 +1,15 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\AccessFlow.Domain\AccessFlow.Domain.csproj" />
+    <ProjectReference Include="..\AccessFlow.Contracts\AccessFlow.Contracts.csproj" />
+    <ProjectReference Include="..\AccessFlow.ML.Contracts\AccessFlow.ML.Contracts.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,45 @@
+# Local tools and secrets
+.tools/
+.env
+.env.*
+!.env.example
+secrets.json
+
+# .NET
+**/bin/
+**/obj/
+*.user
+*.suo
+TestResults/
+coverage/
+
+# Node / frontend
+**/node_modules/
+**/dist/
+**/.vite/
+*.tsbuildinfo
+pnpm-debug.log*
+
+# Local application state
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+uploads/
+artifacts/local/
+artifacts/models/
+**/data/keys/
+
+# IDE and OS
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs and temporary files
+*.log
+tmp/
+temp/
+

@@ -1,0 +1,20 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AccessFlow.Api/AccessFlow.Api.csproj" />
+    <Project Path="src/AccessFlow.Application/AccessFlow.Application.csproj" />
+    <Project Path="src/AccessFlow.Contracts/AccessFlow.Contracts.csproj" />
+    <Project Path="src/AccessFlow.Domain/AccessFlow.Domain.csproj" />
+    <Project Path="src/AccessFlow.Infrastructure/AccessFlow.Infrastructure.csproj" />
+    <Project Path="src/AccessFlow.ML.Contracts/AccessFlow.ML.Contracts.csproj" />
+    <Project Path="src/AccessFlow.ML.Inference/AccessFlow.ML.Inference.csproj" />
+    <Project Path="src/AccessFlow.ML.Training/AccessFlow.ML.Training.csproj" />
+    <Project Path="src/AccessFlow.Worker/AccessFlow.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AccessFlow.Application.Tests/AccessFlow.Application.Tests.csproj" />
+    <Project Path="tests/AccessFlow.ArchitectureTests/AccessFlow.ArchitectureTests.csproj" />
+    <Project Path="tests/AccessFlow.Domain.Tests/AccessFlow.Domain.Tests.csproj" />
+    <Project Path="tests/AccessFlow.IntegrationTests/AccessFlow.IntegrationTests.csproj" />
+    <Project Path="tests/AccessFlow.ML.Tests/AccessFlow.ML.Tests.csproj" />
+  </Folder>
+</Solution>

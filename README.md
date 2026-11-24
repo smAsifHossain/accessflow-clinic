@@ -1,8 +1,55 @@
 # AccessFlow
 
-AccessFlow is a planned multi-tenant outpatient-clinic scheduling and access platform. It predicts appointment non-attendance, coordinates appropriate confirmation or rescheduling outreach, and recovers cancelled capacity through a consent-based waitlist.
+AccessFlow is an outpatient-clinic scheduling and access platform. It predicts appointment non-attendance, coordinates appropriate confirmation or rescheduling outreach, and recovers cancelled capacity through a consent-based waitlist.
 
-This directory currently contains planning artifacts only. Implementation must not begin until the planning gates in `docs/DELIVERY_PLAN.md` are accepted.
+The repository now contains a working local vertical slice on the `codex/local-mvp` branch: ASP.NET Core, Identity cookie authentication, SQLite, a React/TypeScript operations dashboard, explainable risk scoring, session management, password recovery, and the cancellation-to-waitlist-to-rebooking workflow. Cloud deployment remains intentionally disabled until the local product is approved.
+
+## Run locally
+
+Prerequisites: .NET 10 SDK, Node.js 24+, and pnpm 11+.
+
+In the first terminal:
+
+```powershell
+dotnet run --project src/AccessFlow.Api --urls http://127.0.0.1:5100
+```
+
+In the second terminal:
+
+```powershell
+pnpm --dir src/accessflow-web install
+pnpm --dir src/accessflow-web dev
+```
+
+Open `http://127.0.0.1:5173` and use the synthetic local administrator:
+
+```text
+admin@accessflow.local
+AccessFlow!2026
+```
+
+The local SQLite database is created automatically under `src/AccessFlow.Api/data` and is excluded from Git. All seeded names, email addresses, phone numbers, and appointments are fictional.
+
+Run verification with:
+
+```powershell
+dotnet test AccessFlow.slnx -m:1
+pnpm --dir src/accessflow-web run build
+```
+
+The single-node `-m:1` option avoids concurrent MSBuild worker restrictions in constrained Windows sandboxes; normal developer machines can omit it.
+
+## Implemented local workflows
+
+- Register a patient account; sign in and out with secure Identity cookies.
+- Request a password reset through the local demo inbox.
+- Track active sessions and revoke another session.
+- Review upcoming appointments, status, providers, and versioned risk predictions.
+- Inspect human-readable factors behind each attendance-risk score.
+- Confirm a visit and immediately refresh its risk score.
+- Cancel a visit and transactionally offer the opening to the oldest eligible waitlist request.
+- Accept or decline a time-limited offer, including expiry and double-booking safeguards.
+- Use responsive staff views for overview, schedule, waitlist, and model monitoring.
 
 ## Product boundary
 
@@ -21,9 +68,9 @@ The public portfolio deployment will use synthetic data only. It must not be des
 
 - Backend: C# and ASP.NET Core on .NET 10 LTS.
 - Frontend: React and TypeScript, served from the ASP.NET Core origin.
-- Data: PostgreSQL with Entity Framework Core.
-- ML: ML.NET baselines and LightGBM models, served by a separately containerized inference process.
-- Local development: Docker Compose with PostgreSQL, Mailpit, API, web UI, worker, and model service.
+- Data: SQLite for the zero-setup local profile; PostgreSQL with Entity Framework Core for the deployment profile.
+- ML: an explainable, versioned logistic baseline is live locally; ML.NET SDCA and LightGBM training/inference projects are scaffolded for the next model milestone.
+- Local development: direct .NET and Vite processes today; the planned integration profile adds Docker Compose with PostgreSQL, Mailpit, worker, and model service.
 - Demo hosting: Azure Container Apps Consumption, Neon Postgres, GHCR, Brevo transactional email, and Cloudflare Turnstile free tiers.
 - Repository: a separate public GitHub repository named `accessflow-clinic` unless renamed before repository creation.
 - Delivery: trunk-based feature branches, pull requests, automated tests, CodeQL, dependency scanning, container scanning, and automated deployment from `main`.
