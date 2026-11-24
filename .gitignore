@@ -18,6 +18,8 @@ coverage/
 **/dist/
 **/.vite/
 *.tsbuildinfo
+src/accessflow-web/vite.config.js
+src/accessflow-web/vite.config.d.ts
 pnpm-debug.log*
 
 # Local application state

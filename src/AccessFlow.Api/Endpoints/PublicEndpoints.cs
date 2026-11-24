@@ -50,7 +50,7 @@ internal static class PublicEndpoints
         }
 
         var patient = offer.WaitlistEntry!.Patient!;
-        var score = scorer.Score(DateTimeOffset.UtcNow, offer.StartsAtUtc, patient.PriorAppointments, patient.PriorNoShows, true);
+        var score = await scorer.ScoreAsync(DateTimeOffset.UtcNow, offer.StartsAtUtc, patient.PriorAppointments, patient.PriorNoShows, true);
         db.Appointments.Add(new Appointment
         {
             ClinicId = offer.ClinicId,

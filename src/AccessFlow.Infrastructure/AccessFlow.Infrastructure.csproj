@@ -4,6 +4,7 @@
     <ProjectReference Include="..\AccessFlow.Application\AccessFlow.Application.csproj" />
     <ProjectReference Include="..\AccessFlow.Domain\AccessFlow.Domain.csproj" />
     <ProjectReference Include="..\AccessFlow.Contracts\AccessFlow.Contracts.csproj" />
+    <ProjectReference Include="..\AccessFlow.ML.Contracts\AccessFlow.ML.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>

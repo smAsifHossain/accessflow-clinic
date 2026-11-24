@@ -1,21 +1,37 @@
 using AccessFlow.ML.Contracts;
+using AccessFlow.ML.Inference;
 
 var builder = WebApplication.CreateBuilder(args);
+var configuredPath = builder.Configuration["Model:Path"];
+var modelPath = string.IsNullOrWhiteSpace(configuredPath)
+    ? Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, "..", "..", "artifacts", "models", "accessflow-risk-v1.zip"))
+    : Path.GetFullPath(configuredPath);
+builder.Services.AddSingleton(ModelRuntime.Load(modelPath));
+
 var app = builder.Build();
 
-app.MapGet("/health", () => Results.Ok(new { status = "healthy", modelVersion = "baseline-logistic-v1" }));
-app.MapPost("/predict", (RiskFeatureVector features) =>
+app.MapGet("/health", (ModelRuntime runtime) => Results.Ok(new RiskModelHealth(
+    runtime.IsAvailable,
+    runtime.ModelVersion,
+    runtime.IsAvailable ? "Model artifact loaded and ready." : "Model artifact missing; train the model before starting inference.")));
+
+app.MapPost("/predict", (RiskFeatureVector features, ModelRuntime runtime) =>
 {
-    var noShowRate = features.PriorAppointments <= 0 ? 0 : features.PriorNoShows / features.PriorAppointments;
-    var logit = -2.15
-        + Math.Min(features.LeadDays, 60) * 0.024
-        + noShowRate * 3.1
-        + (features.Confirmed ? -1.05 : 0.58)
-        + (features.AppointmentHour < 9 ? 0.33 : 0)
-        + (features.AppointmentHour >= 16 ? 0.21 : 0);
-    var probability = Math.Clamp(1d / (1d + Math.Exp(-logit)), 0.03, 0.94);
-    var level = probability >= 0.55 ? "High" : probability >= 0.28 ? "Medium" : "Low";
-    return Results.Ok(new RiskPrediction(Math.Round(probability, 4), level, "baseline-logistic-v1"));
+    if (!runtime.IsAvailable)
+    {
+        return Results.Problem(statusCode: 503, title: "Model unavailable", detail: "Run the training project to create the local model artifact.");
+    }
+
+    if (features.LeadDays < 0 || features.PriorAppointments < 0 || features.PriorNoShows < 0
+        || features.PriorNoShows > features.PriorAppointments || features.AppointmentHour is < 0 or > 23)
+    {
+        return Results.ValidationProblem(new Dictionary<string, string[]>
+        {
+            ["features"] = ["Prediction features are outside their valid ranges."]
+        });
+    }
+
+    return Results.Ok(runtime.Predict(features));
 });
 
 await app.RunAsync();

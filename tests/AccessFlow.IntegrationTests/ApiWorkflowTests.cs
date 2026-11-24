@@ -8,6 +8,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Configuration;
 
 namespace AccessFlow.IntegrationTests;
 
@@ -36,12 +37,16 @@ public sealed class ApiWorkflowTests(AccessFlowApiFactory factory) : IClassFixtu
             DemoDataSeeder.DemoPassword));
         var dashboardResponse = await client.GetAsync("/api/dashboard");
         var dashboard = await dashboardResponse.Content.ReadFromJsonAsync<DashboardResponse>();
+        var modelStatus = await client.GetFromJsonAsync<ModelStatusResponse>("/api/model/status");
 
         Assert.Equal(HttpStatusCode.OK, loginResponse.StatusCode);
         Assert.Equal(HttpStatusCode.OK, dashboardResponse.StatusCode);
         Assert.NotNull(dashboard);
         Assert.NotEmpty(dashboard.Appointments);
         Assert.Contains(dashboard.Appointments, appointment => appointment.RiskLevel == "High");
+        Assert.All(dashboard.Appointments, appointment => Assert.Equal("baseline-logistic-v1", appointment.ModelVersion));
+        Assert.False(modelStatus?.Available);
+        Assert.Equal("In-process deterministic fallback", modelStatus?.ServingMode);
         Assert.Equal(3, dashboard.Metrics.ActiveWaitlist);
     }
 
@@ -64,6 +69,8 @@ public sealed class AccessFlowApiFactory : WebApplicationFactory<Program>
     {
         _connection.Open();
         builder.UseEnvironment("Testing");
+        builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+            new Dictionary<string, string?> { ["ModelInference:BaseUrl"] = "http://127.0.0.1:1/" }));
         builder.ConfigureServices(services =>
         {
             services.RemoveAll<DbContextOptions<AccessFlowDbContext>>();

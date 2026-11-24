@@ -8,13 +8,27 @@ The repository now contains a working local vertical slice on the `codex/local-m
 
 Prerequisites: .NET 10 SDK, Node.js 24+, and pnpm 11+.
 
-In the first terminal:
+Train the local synthetic-data models once (or whenever model code changes):
+
+```powershell
+dotnet run --project src/AccessFlow.ML.Training -- artifacts/models
+```
+
+The trainer evaluates ML.NET SDCA logistic regression and LightGBM candidates, selects the stronger precision-recall result, and writes both a versioned model artifact and metrics report. Generated artifacts are intentionally excluded from Git.
+
+In the first terminal, start the dedicated inference service:
+
+```powershell
+dotnet run --project src/AccessFlow.ML.Inference --urls http://127.0.0.1:5200
+```
+
+In the second terminal, start the application API:
 
 ```powershell
 dotnet run --project src/AccessFlow.Api --urls http://127.0.0.1:5100
 ```
 
-In the second terminal:
+In the third terminal, start the web interface:
 
 ```powershell
 pnpm --dir src/accessflow-web install
@@ -29,6 +43,8 @@ AccessFlow!2026
 ```
 
 The local SQLite database is created automatically under `src/AccessFlow.Api/data` and is excluded from Git. All seeded names, email addresses, phone numbers, and appointments are fictional.
+
+If the inference process is stopped, the API automatically falls back to the versioned deterministic logistic scorer. The model-insights screen exposes which path is active; scheduling never fails solely because ML is unavailable.
 
 Run verification with:
 
@@ -69,7 +85,7 @@ The public portfolio deployment will use synthetic data only. It must not be des
 - Backend: C# and ASP.NET Core on .NET 10 LTS.
 - Frontend: React and TypeScript, served from the ASP.NET Core origin.
 - Data: SQLite for the zero-setup local profile; PostgreSQL with Entity Framework Core for the deployment profile.
-- ML: an explainable, versioned logistic baseline is live locally; ML.NET SDCA and LightGBM training/inference projects are scaffolded for the next model milestone.
+- ML: ML.NET compares SDCA logistic regression and LightGBM, persists the selected artifact and evaluation metrics, and serves it through a dedicated inference process with a deterministic fallback.
 - Local development: direct .NET and Vite processes today; the planned integration profile adds Docker Compose with PostgreSQL, Mailpit, worker, and model service.
 - Demo hosting: Azure Container Apps Consumption, Neon Postgres, GHCR, Brevo transactional email, and Cloudflare Turnstile free tiers.
 - Repository: a separate public GitHub repository named `accessflow-clinic` unless renamed before repository creation.

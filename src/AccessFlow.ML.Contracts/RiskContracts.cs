@@ -8,3 +8,4 @@ public sealed record RiskFeatureVector(
     float AppointmentHour);
 
 public sealed record RiskPrediction(double Probability, string Level, string ModelVersion);
+public sealed record RiskModelHealth(bool Available, string ModelVersion, string Status);

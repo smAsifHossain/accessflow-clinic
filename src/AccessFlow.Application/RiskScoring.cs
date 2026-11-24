@@ -8,14 +8,27 @@ public sealed record RiskScore(double Probability, RiskLevel Level, string Model
 
 public interface IRiskScoringService
 {
-    RiskScore Score(DateTimeOffset bookedAtUtc, DateTimeOffset startsAtUtc, int priorAppointments, int priorNoShows, bool confirmed);
+    ValueTask<RiskScore> ScoreAsync(
+        DateTimeOffset bookedAtUtc,
+        DateTimeOffset startsAtUtc,
+        int priorAppointments,
+        int priorNoShows,
+        bool confirmed,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed record ModelRuntimeStatus(bool Available, string ModelVersion, string ServingMode, string Detail);
+
+public interface IModelStatusService
+{
+    ValueTask<ModelRuntimeStatus> GetStatusAsync(CancellationToken cancellationToken = default);
 }
 
 public sealed class BaselineRiskScoringService : IRiskScoringService
 {
     public const string Version = "baseline-logistic-v1";
 
-    public RiskScore Score(DateTimeOffset bookedAtUtc, DateTimeOffset startsAtUtc, int priorAppointments, int priorNoShows, bool confirmed)
+    public static RiskScore Score(DateTimeOffset bookedAtUtc, DateTimeOffset startsAtUtc, int priorAppointments, int priorNoShows, bool confirmed)
     {
         var leadDays = Math.Max(0, (startsAtUtc - bookedAtUtc).TotalDays);
         var noShowRate = priorAppointments == 0 ? 0 : (double)priorNoShows / priorAppointments;
@@ -63,5 +76,17 @@ public sealed class BaselineRiskScoringService : IRiskScoringService
         }
 
         return new(Math.Round(probability, 4), level, Version, factors);
+    }
+
+    public ValueTask<RiskScore> ScoreAsync(
+        DateTimeOffset bookedAtUtc,
+        DateTimeOffset startsAtUtc,
+        int priorAppointments,
+        int priorNoShows,
+        bool confirmed,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(Score(bookedAtUtc, startsAtUtc, priorAppointments, priorNoShows, confirmed));
     }
 }

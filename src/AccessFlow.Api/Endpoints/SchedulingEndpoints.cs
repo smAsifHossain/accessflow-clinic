@@ -24,7 +24,7 @@ internal static class SchedulingEndpoints
     {
         var provider = await db.Providers.FirstOrDefaultAsync(x => x.Id == request.ProviderId);
         var visitType = await db.VisitTypes.FirstOrDefaultAsync(x => x.Id == request.VisitTypeId);
-        var location = await db.Locations.FirstAsync();
+        var location = await db.Locations.OrderBy(x => x.Name).FirstAsync();
         if (provider is null || visitType is null)
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["appointment"] = ["Provider or visit type is invalid."] });
@@ -59,7 +59,7 @@ internal static class SchedulingEndpoints
         }
 
         var bookedAt = DateTimeOffset.UtcNow;
-        var score = scorer.Score(bookedAt, request.StartsAtUtc, patient.PriorAppointments, patient.PriorNoShows, false);
+        var score = await scorer.ScoreAsync(bookedAt, request.StartsAtUtc, patient.PriorAppointments, patient.PriorNoShows, false);
         var appointment = new Appointment
         {
             ClinicId = provider.ClinicId,
@@ -97,7 +97,7 @@ internal static class SchedulingEndpoints
 
         appointment.Status = AppointmentStatus.Confirmed;
         appointment.ConfirmedAtUtc = DateTimeOffset.UtcNow;
-        ApiMapping.ApplyRisk(appointment, scorer.Score(
+        ApiMapping.ApplyRisk(appointment, await scorer.ScoreAsync(
             appointment.BookedAtUtc,
             appointment.StartsAtUtc,
             appointment.Patient!.PriorAppointments,

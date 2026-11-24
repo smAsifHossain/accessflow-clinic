@@ -1,4 +1,4 @@
-import type { ApiErrorShape, Dashboard, User } from './types'
+import type { ApiErrorShape, Dashboard, ModelStatus, User } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -46,6 +46,7 @@ export const api = {
   forgotPassword: (email: string) =>
     request<{ message: string }>('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
   dashboard: () => request<Dashboard>('/api/dashboard'),
+  modelStatus: () => request<ModelStatus>('/api/model/status'),
   confirmAppointment: (id: string) =>
     request<{ message: string }>(`/api/appointments/${id}/confirm`, { method: 'POST' }),
   cancelAppointment: (id: string, reason: string) =>

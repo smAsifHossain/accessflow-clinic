@@ -1,6 +1,7 @@
 using AccessFlow.Api.Endpoints;
 using AccessFlow.Application;
 using AccessFlow.Infrastructure.Identity;
+using AccessFlow.Infrastructure.MachineLearning;
 using AccessFlow.Infrastructure.Persistence;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
@@ -21,7 +22,13 @@ builder.Services.AddDataProtection()
     .SetApplicationName("AccessFlow.Local")
     .PersistKeysToFileSystem(new DirectoryInfo(keyDirectory));
 builder.Services.AddDbContext<AccessFlowDbContext>(options => options.UseSqlite(connectionString));
-builder.Services.AddScoped<IRiskScoringService, BaselineRiskScoringService>();
+builder.Services.AddHttpClient<ResilientRiskScoringService>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["ModelInference:BaseUrl"] ?? "http://127.0.0.1:5200/");
+    client.Timeout = TimeSpan.FromMilliseconds(750);
+});
+builder.Services.AddScoped<IRiskScoringService>(services => services.GetRequiredService<ResilientRiskScoringService>());
+builder.Services.AddScoped<IModelStatusService>(services => services.GetRequiredService<ResilientRiskScoringService>());
 builder.Services
     .AddIdentityCore<ApplicationUser>(options =>
     {

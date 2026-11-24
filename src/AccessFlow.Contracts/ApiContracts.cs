@@ -52,3 +52,4 @@ public sealed record WaitlistResponse(Guid Id, string PatientName, string VisitT
 public sealed record OfferResponse(Guid Id, string PatientName, string ProviderName, string VisitType, DateTimeOffset StartsAtUtc, DateTimeOffset ExpiresAtUtc, string Status, string PublicToken);
 public sealed record DemoEmailResponse(Guid Id, string Recipient, string Subject, string Body, string? ActionToken, DateTimeOffset CreatedAtUtc);
 public sealed record HealthResponse(string Status, string Version, DateTimeOffset TimeUtc);
+public sealed record ModelStatusResponse(bool Available, string ModelVersion, string ServingMode, string Detail);

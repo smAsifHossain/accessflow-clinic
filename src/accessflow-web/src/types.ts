@@ -67,6 +67,13 @@ export interface Dashboard {
   offers: Offer[]
 }
 
+export interface ModelStatus {
+  available: boolean
+  modelVersion: string
+  servingMode: string
+  detail: string
+}
+
 export interface ApiErrorShape {
   title?: string
   detail?: string

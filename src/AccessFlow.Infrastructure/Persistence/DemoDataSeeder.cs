@@ -80,12 +80,12 @@ public static class DemoDataSeeder
         var now = DateTimeOffset.UtcNow;
         var seedAppointments = new[]
         {
-            MakeAppointment(clinic, location, providers[0], visitTypes[0], patients[2], now.AddMinutes(35), now.AddDays(-29), false, scorer),
-            MakeAppointment(clinic, location, providers[2], visitTypes[1], patients[1], now.AddHours(1.6), now.AddDays(-5), true, scorer),
-            MakeAppointment(clinic, location, providers[1], visitTypes[2], patients[0], now.AddHours(2.8), now.AddDays(-25), false, scorer),
-            MakeAppointment(clinic, location, providers[0], visitTypes[1], patients[3], now.AddHours(4.2), now.AddDays(-12), true, scorer),
-            MakeAppointment(clinic, location, providers[2], visitTypes[1], patients[4], now.AddHours(5.1), now.AddDays(-3), false, scorer),
-            MakeAppointment(clinic, location, providers[0], visitTypes[0], patients[5], now.AddDays(1).AddHours(1), now.AddDays(-35), false, scorer)
+            await MakeAppointmentAsync(clinic, location, providers[0], visitTypes[0], patients[2], now.AddMinutes(35), now.AddDays(-29), false, scorer),
+            await MakeAppointmentAsync(clinic, location, providers[2], visitTypes[1], patients[1], now.AddHours(1.6), now.AddDays(-5), true, scorer),
+            await MakeAppointmentAsync(clinic, location, providers[1], visitTypes[2], patients[0], now.AddHours(2.8), now.AddDays(-25), false, scorer),
+            await MakeAppointmentAsync(clinic, location, providers[0], visitTypes[1], patients[3], now.AddHours(4.2), now.AddDays(-12), true, scorer),
+            await MakeAppointmentAsync(clinic, location, providers[2], visitTypes[1], patients[4], now.AddHours(5.1), now.AddDays(-3), false, scorer),
+            await MakeAppointmentAsync(clinic, location, providers[0], visitTypes[0], patients[5], now.AddDays(1).AddHours(1), now.AddDays(-35), false, scorer)
         };
         db.Appointments.AddRange(seedAppointments);
 
@@ -104,9 +104,9 @@ public static class DemoDataSeeder
         await db.SaveChangesAsync();
     }
 
-    private static Appointment MakeAppointment(Clinic clinic, Location location, Provider provider, VisitType visitType, PatientProfile patient, DateTimeOffset start, DateTimeOffset booked, bool confirmed, IRiskScoringService scorer)
+    private static async Task<Appointment> MakeAppointmentAsync(Clinic clinic, Location location, Provider provider, VisitType visitType, PatientProfile patient, DateTimeOffset start, DateTimeOffset booked, bool confirmed, IRiskScoringService scorer)
     {
-        var score = scorer.Score(booked, start, patient.PriorAppointments, patient.PriorNoShows, confirmed);
+        var score = await scorer.ScoreAsync(booked, start, patient.PriorAppointments, patient.PriorNoShows, confirmed);
         return new Appointment
         {
             ClinicId = clinic.Id,

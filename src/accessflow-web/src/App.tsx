@@ -1,6 +1,6 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from 'react'
 import { api, ApiError } from './api'
-import type { Appointment, Dashboard, Offer, User, WaitlistEntry } from './types'
+import type { Appointment, Dashboard, ModelStatus, Offer, User, WaitlistEntry } from './types'
 
 type AuthMode = 'login' | 'register' | 'forgot'
 type View = 'overview' | 'schedule' | 'waitlist' | 'model'
@@ -33,6 +33,7 @@ export default function App() {
   const [booting, setBooting] = useState(true)
   const [user, setUser] = useState<User | null>(null)
   const [dashboard, setDashboard] = useState<Dashboard | null>(null)
+  const [modelStatus, setModelStatus] = useState<ModelStatus | null>(null)
   const [view, setView] = useState<View>('overview')
   const [selected, setSelected] = useState<Appointment | null>(null)
   const [toast, setToast] = useState<string | null>(null)
@@ -43,7 +44,12 @@ export default function App() {
       setDashboard(null)
       return
     }
-    setDashboard(await api.dashboard())
+    const [dashboardData, modelData] = await Promise.all([
+      api.dashboard(),
+      api.modelStatus().catch(() => ({ available: false, modelVersion: 'baseline-logistic-v1', servingMode: 'In-process fallback', detail: 'Model health is unavailable.' })),
+    ])
+    setDashboard(dashboardData)
+    setModelStatus(modelData)
   }, [])
 
   useEffect(() => {
@@ -91,6 +97,7 @@ export default function App() {
     await api.logout()
     setUser(null)
     setDashboard(null)
+    setModelStatus(null)
   }
 
   return (
@@ -99,10 +106,10 @@ export default function App() {
       <main className="main-content">
         <Header clinicName={dashboard.clinicName} user={user} onRefresh={() => void refresh()} />
         <div className="content-frame">
-          {view === 'overview' && <Overview dashboard={dashboard} onSelect={setSelected} onConfirm={(item) => void mutate(() => api.confirmAppointment(item.id))} onCancel={(item) => void mutate(() => api.cancelAppointment(item.id, 'Cancelled by clinic operations'))} onAccept={(offer) => void mutate(() => api.acceptOffer(offer.publicToken))} />}
+          {view === 'overview' && <Overview dashboard={dashboard} modelStatus={modelStatus} onSelect={setSelected} onConfirm={(item) => void mutate(() => api.confirmAppointment(item.id))} onCancel={(item) => void mutate(() => api.cancelAppointment(item.id, 'Cancelled by clinic operations'))} onAccept={(offer) => void mutate(() => api.acceptOffer(offer.publicToken))} />}
           {view === 'schedule' && <Schedule appointments={dashboard.appointments} onSelect={setSelected} onConfirm={(item) => void mutate(() => api.confirmAppointment(item.id))} onCancel={(item) => void mutate(() => api.cancelAppointment(item.id, 'Cancelled by clinic operations'))} />}
           {view === 'waitlist' && <WaitlistPanel entries={dashboard.waitlist} offers={dashboard.offers} onAccept={(offer) => void mutate(() => api.acceptOffer(offer.publicToken))} onDecline={(offer) => void mutate(() => api.declineOffer(offer.publicToken))} />}
-          {view === 'model' && <ModelPanel dashboard={dashboard} />}
+          {view === 'model' && <ModelPanel dashboard={dashboard} modelStatus={modelStatus} />}
         </div>
       </main>
       {selected && <RiskDrawer appointment={selected} onClose={() => setSelected(null)} onConfirm={() => void mutate(() => api.confirmAppointment(selected.id))} />}
@@ -215,10 +222,10 @@ function Header({ clinicName, user, onRefresh }: { clinicName: string; user: Use
   return <header className="topbar"><div><span className="topbar-clinic">{clinicName}</span><p>{today}</p></div><div className="topbar-actions"><span className="live-status"><i /> Live local data</span><button className="icon-button" onClick={onRefresh} title="Refresh data"><Icon name="refresh" /></button><span className="top-avatar">{initials(user.fullName)}</span></div></header>
 }
 
-function Overview({ dashboard, onSelect, onConfirm, onCancel, onAccept }: { dashboard: Dashboard; onSelect: (item: Appointment) => void; onConfirm: (item: Appointment) => void; onCancel: (item: Appointment) => void; onAccept: (offer: Offer) => void }) {
+function Overview({ dashboard, modelStatus, onSelect, onConfirm, onCancel, onAccept }: { dashboard: Dashboard; modelStatus: ModelStatus | null; onSelect: (item: Appointment) => void; onConfirm: (item: Appointment) => void; onCancel: (item: Appointment) => void; onAccept: (offer: Offer) => void }) {
   const highRisk = dashboard.appointments.filter((item) => item.riskLevel === 'High')
   return <>
-    <section className="page-heading"><div><span className="eyebrow">Operations overview</span><h1>Good morning. Here’s today’s access picture.</h1><p>Prioritize outreach, protect capacity, and move patients into earlier openings.</p></div><span className="model-chip"><Icon name="spark" size={15} /> Baseline model live</span></section>
+    <section className="page-heading"><div><span className="eyebrow">Operations overview</span><h1>Good morning. Here’s today’s access picture.</h1><p>Prioritize outreach, protect capacity, and move patients into earlier openings.</p></div><span className="model-chip"><Icon name="spark" size={15} /> {modelStatus?.available ? `${modelStatus.modelVersion} live` : 'Baseline fallback live'}</span></section>
     <MetricGrid dashboard={dashboard} />
     <section className="insight-banner"><div className="attendance-ring" style={{ '--value': `${dashboard.metrics.expectedAttendanceRate * 3.6}deg` } as React.CSSProperties}><span>{Math.round(dashboard.metrics.expectedAttendanceRate)}<small>%</small></span></div><div><span className="eyebrow light">Expected attendance</span><h2>Intervention can still move today’s curve.</h2><p>{dashboard.metrics.highRiskToday} appointment{dashboard.metrics.highRiskToday === 1 ? '' : 's'} need attention. Confirmation is the strongest actionable signal in this local baseline.</p></div><div className="risk-legend"><span><i className="low" /> Low risk <strong>{dashboard.appointments.filter((x) => x.riskLevel === 'Low').length}</strong></span><span><i className="medium" /> Medium <strong>{dashboard.appointments.filter((x) => x.riskLevel === 'Medium').length}</strong></span><span><i className="high" /> High risk <strong>{highRisk.length}</strong></span></div></section>
     <div className="dashboard-grid">
@@ -271,9 +278,10 @@ function WaitlistPanel({ entries, offers, onAccept, onDecline }: { entries: Wait
   return <><section className="page-heading compact"><div><span className="eyebrow">Capacity recovery</span><h1>Smart waitlist</h1><p>Eligible patients are matched by visit type, provider preference, date range, and queue age.</p></div><span className="count-chip">{entries.length} active</span></section><div className="two-column"><section className="panel"><PanelHeading title="Patient queue" subtitle="Oldest eligible request receives the first offer" /><WaitlistList entries={entries} /></section><section className="panel"><PanelHeading title="Pending offers" subtitle="Offers expire after 30 minutes" />{offers.length ? offers.map((offer) => <OfferCard key={offer.id} offer={offer} onAccept={onAccept} onDecline={onDecline} />) : <EmptyState icon="clock" title="No offer in flight" text="When an appointment is cancelled, AccessFlow will match this queue." />}</section></div></>
 }
 
-function ModelPanel({ dashboard }: { dashboard: Dashboard }) {
+function ModelPanel({ dashboard, modelStatus }: { dashboard: Dashboard; modelStatus: ModelStatus | null }) {
   const distribution = ['Low', 'Medium', 'High'].map((level) => ({ level, count: dashboard.appointments.filter((item) => item.riskLevel === level).length }))
-  return <><section className="page-heading compact"><div><span className="eyebrow">Prediction service</span><h1>Model insights</h1><p>Transparent signals, versioned outputs, and human-controlled interventions.</p></div><span className="model-chip"><i /> baseline-logistic-v1</span></section><div className="two-column model-columns"><section className="panel model-card"><span className="eyebrow">Current local model</span><h2>Explainable attendance-risk baseline</h2><p>A calibrated logistic formula scores each upcoming visit from booking lead time, prior attendance, confirmation state, and appointment hour. It establishes the deployment contract that the trained ML.NET model will replace.</p><div className="model-facts"><div><span>Output</span><strong>0–94% risk</strong></div><div><span>Thresholds</span><strong>28% · 55%</strong></div><div><span>Serving</span><strong>In-process .NET</strong></div><div><span>Fallback</span><strong>Deterministic rules</strong></div></div></section><section className="panel distribution-card"><PanelHeading title="Upcoming risk distribution" subtitle="Live scores from the next seven days" />{distribution.map((item) => <div className="distribution-row" key={item.level}><span>{item.level}</span><div><i className={item.level.toLowerCase()} style={{ width: `${Math.max(7, item.count / Math.max(1, dashboard.appointments.length) * 100)}%` }} /></div><strong>{item.count}</strong></div>)}<p className="model-note"><Icon name="shield" size={17} /> Predictions support staff decisions; they never cancel, deny, or overbook automatically.</p></section></div></>
+  const modelLive = modelStatus?.available === true
+  return <><section className="page-heading compact"><div><span className="eyebrow">Prediction service</span><h1>Model insights</h1><p>Transparent signals, versioned outputs, and human-controlled interventions.</p></div><span className="model-chip"><i /> {modelStatus?.modelVersion ?? 'checking model…'}</span></section><div className="two-column model-columns"><section className="panel model-card"><span className="eyebrow">Current local model</span><h2>{modelLive ? 'ML.NET LightGBM inference is live' : 'Explainable fallback remains active'}</h2><p>{modelLive ? 'A trained LightGBM classifier is loaded by the dedicated .NET inference service. It scores booking lead time, attendance history, confirmation state, and appointment hour while the API preserves human-readable intervention factors.' : 'The API automatically uses its deterministic logistic baseline when the model process is unavailable. This keeps scheduling operational while surfacing the serving state to staff.'}</p><div className="model-facts"><div><span>Model</span><strong>{modelStatus?.modelVersion ?? 'Loading'}</strong></div><div><span>Thresholds</span><strong>28% · 55%</strong></div><div><span>Serving</span><strong>{modelStatus?.servingMode ?? 'Checking…'}</strong></div><div><span>Fallback</span><strong>Automatic · deterministic</strong></div></div></section><section className="panel distribution-card"><PanelHeading title="Upcoming risk distribution" subtitle="Live scores from the next seven days" />{distribution.map((item) => <div className="distribution-row" key={item.level}><span>{item.level}</span><div><i className={item.level.toLowerCase()} style={{ width: `${Math.max(7, item.count / Math.max(1, dashboard.appointments.length) * 100)}%` }} /></div><strong>{item.count}</strong></div>)}<p className="model-note"><Icon name="shield" size={17} /> Predictions support staff decisions; they never cancel, deny, or overbook automatically.</p></section></div></>
 }
 
 function RiskDrawer({ appointment, onClose, onConfirm }: { appointment: Appointment; onClose: () => void; onConfirm: () => void }) {

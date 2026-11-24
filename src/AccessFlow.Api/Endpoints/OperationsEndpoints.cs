@@ -1,3 +1,4 @@
+using AccessFlow.Application;
 using AccessFlow.Contracts;
 using AccessFlow.Domain;
 using AccessFlow.Infrastructure.Persistence;
@@ -13,6 +14,7 @@ internal static class OperationsEndpoints
         operations.MapGet("/dashboard", DashboardAsync);
         operations.MapGet("/providers", ProvidersAsync);
         operations.MapGet("/visit-types", VisitTypesAsync);
+        operations.MapGet("/model/status", ModelStatusAsync);
         SchedulingEndpoints.Map(operations);
     }
 
@@ -48,7 +50,7 @@ internal static class OperationsEndpoints
         var offers = offerCandidates.OrderBy(x => x.ExpiresAtUtc).ToList();
         var providers = await db.Providers.AsNoTracking().ToDictionaryAsync(x => x.Id);
         var visitTypes = await db.VisitTypes.AsNoTracking().ToDictionaryAsync(x => x.Id);
-        var clinicName = await db.Clinics.Select(x => x.Name).FirstAsync();
+        var clinicName = await db.Clinics.OrderBy(x => x.Name).Select(x => x.Name).FirstAsync();
 
         var endToday = now.Date.AddDays(1);
         var today = appointments.Where(x => x.StartsAtUtc < endToday).ToList();
@@ -81,4 +83,10 @@ internal static class OperationsEndpoints
         .AsNoTracking().OrderBy(x => x.Name)
         .Select(x => new VisitTypeResponse(x.Id, x.Name, x.DurationMinutes))
         .ToListAsync());
+
+    private static async Task<IResult> ModelStatusAsync(IModelStatusService statusService, CancellationToken cancellationToken)
+    {
+        var status = await statusService.GetStatusAsync(cancellationToken);
+        return Results.Ok(new ModelStatusResponse(status.Available, status.ModelVersion, status.ServingMode, status.Detail));
+    }
 }
