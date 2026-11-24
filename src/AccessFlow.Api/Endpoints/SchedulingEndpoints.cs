@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Net.Mail;
 using AccessFlow.Application;
 using AccessFlow.Contracts;
 using AccessFlow.Domain;
@@ -13,6 +14,10 @@ internal static class SchedulingEndpoints
     {
         operations.MapPost("/appointments", CreateAppointmentAsync).RequireAuthorization("ClinicOperations");
         operations.MapPost("/appointments/{id:guid}/confirm", ConfirmAppointmentAsync).RequireAuthorization("ClinicOperations");
+        operations.MapPost("/appointments/{id:guid}/reschedule", RescheduleAppointmentAsync).RequireAuthorization("ClinicOperations");
+        operations.MapPost("/appointments/{id:guid}/check-in", CheckInAppointmentAsync).RequireAuthorization("ClinicOperations");
+        operations.MapPost("/appointments/{id:guid}/complete", CompleteAppointmentAsync).RequireAuthorization("ClinicOperations");
+        operations.MapPost("/appointments/{id:guid}/no-show", MarkNoShowAsync).RequireAuthorization("ClinicOperations");
         operations.MapPost("/appointments/{id:guid}/cancel", CancelAppointmentAsync).RequireAuthorization("ClinicOperations");
         operations.MapPost("/waitlist", CreateWaitlistAsync).RequireAuthorization("ClinicOperations");
     }
@@ -22,12 +27,19 @@ internal static class SchedulingEndpoints
         AccessFlowDbContext db,
         IRiskScoringService scorer)
     {
+        var patientValidation = ValidatePatient(request.PatientName, request.PatientEmail);
+        if (patientValidation is not null) return patientValidation;
+
         var provider = await db.Providers.FirstOrDefaultAsync(x => x.Id == request.ProviderId);
         var visitType = await db.VisitTypes.FirstOrDefaultAsync(x => x.Id == request.VisitTypeId);
-        var location = await db.Locations.OrderBy(x => x.Name).FirstAsync();
-        if (provider is null || visitType is null)
+        if (provider is null || visitType is null || provider.ClinicId != visitType.ClinicId)
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["appointment"] = ["Provider or visit type is invalid."] });
+        }
+        var location = await db.Locations.Where(x => x.ClinicId == provider.ClinicId).OrderBy(x => x.Name).FirstOrDefaultAsync();
+        if (location is null)
+        {
+            return Results.Problem("No clinic location is configured.", statusCode: StatusCodes.Status409Conflict);
         }
         if (request.StartsAtUtc <= DateTimeOffset.UtcNow)
         {
@@ -53,7 +65,7 @@ internal static class SchedulingEndpoints
                 ClinicId = provider.ClinicId,
                 FullName = request.PatientName.Trim(),
                 Email = normalizedEmail,
-                Phone = request.PatientPhone
+                Phone = NormalizeOptional(request.PatientPhone)
             };
             db.Patients.Add(patient);
         }
@@ -90,7 +102,11 @@ internal static class SchedulingEndpoints
     {
         var appointment = await db.Appointments.Include(x => x.Patient).SingleOrDefaultAsync(x => x.Id == id);
         if (appointment is null) return Results.NotFound();
-        if (appointment.Status is AppointmentStatus.Cancelled or AppointmentStatus.Completed or AppointmentStatus.NoShow)
+        if (appointment.Status == AppointmentStatus.Confirmed)
+        {
+            return Results.Ok(new MessageResponse("Appointment was already confirmed."));
+        }
+        if (appointment.Status != AppointmentStatus.Scheduled)
         {
             return Results.Conflict(new { message = "This appointment can no longer be confirmed." });
         }
@@ -107,6 +123,104 @@ internal static class SchedulingEndpoints
         return Results.Ok(new MessageResponse("Appointment confirmed and risk score refreshed."));
     }
 
+    private static async Task<IResult> RescheduleAppointmentAsync(
+        Guid id,
+        RescheduleAppointmentRequest request,
+        AccessFlowDbContext db,
+        IRiskScoringService scorer)
+    {
+        var appointment = await db.Appointments
+            .Include(x => x.Patient)
+            .Include(x => x.VisitType)
+            .SingleOrDefaultAsync(x => x.Id == id);
+        if (appointment is null) return Results.NotFound();
+        if (appointment.Status is not (AppointmentStatus.Scheduled or AppointmentStatus.Confirmed))
+        {
+            return Results.Conflict(new { message = "This appointment can no longer be rescheduled." });
+        }
+        if (request.StartsAtUtc <= DateTimeOffset.UtcNow)
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["startsAtUtc"] = ["Choose a future time."] });
+        }
+
+        var endsAt = request.StartsAtUtc.AddMinutes(appointment.VisitType!.DurationMinutes);
+        var providerAppointments = await db.Appointments
+            .Where(x => x.ProviderId == appointment.ProviderId && x.Id != id && x.Status != AppointmentStatus.Cancelled)
+            .ToListAsync();
+        if (providerAppointments.Any(x => x.StartsAtUtc < endsAt && x.EndsAtUtc > request.StartsAtUtc))
+        {
+            return Results.Conflict(new { message = "That provider already has an appointment during this time." });
+        }
+
+        appointment.StartsAtUtc = request.StartsAtUtc;
+        appointment.EndsAtUtc = endsAt;
+        appointment.Status = AppointmentStatus.Scheduled;
+        appointment.ConfirmedAtUtc = null;
+        ApiMapping.ApplyRisk(appointment, await scorer.ScoreAsync(
+            appointment.BookedAtUtc,
+            appointment.StartsAtUtc,
+            appointment.Patient!.PriorAppointments,
+            appointment.Patient.PriorNoShows,
+            confirmed: false));
+        await db.SaveChangesAsync();
+        return Results.Ok(new MessageResponse("Appointment rescheduled. Confirmation and risk score were refreshed."));
+    }
+
+    private static async Task<IResult> CheckInAppointmentAsync(Guid id, AccessFlowDbContext db)
+    {
+        var appointment = await db.Appointments.SingleOrDefaultAsync(x => x.Id == id);
+        if (appointment is null) return Results.NotFound();
+        if (appointment.Status is not (AppointmentStatus.Scheduled or AppointmentStatus.Confirmed))
+        {
+            return Results.Conflict(new { message = "Only a scheduled or confirmed visit can be checked in." });
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        if (now < appointment.StartsAtUtc.AddHours(-4) || now > appointment.EndsAtUtc.AddHours(2))
+        {
+            return Results.Conflict(new { message = "Check-in is available from four hours before until two hours after the visit." });
+        }
+
+        appointment.Status = AppointmentStatus.CheckedIn;
+        await db.SaveChangesAsync();
+        return Results.Ok(new MessageResponse("Patient checked in."));
+    }
+
+    private static async Task<IResult> CompleteAppointmentAsync(Guid id, AccessFlowDbContext db)
+    {
+        var appointment = await db.Appointments.Include(x => x.Patient).SingleOrDefaultAsync(x => x.Id == id);
+        if (appointment is null) return Results.NotFound();
+        if (appointment.Status != AppointmentStatus.CheckedIn)
+        {
+            return Results.Conflict(new { message = "Check the patient in before completing the visit." });
+        }
+
+        appointment.Status = AppointmentStatus.Completed;
+        appointment.Patient!.PriorAppointments += 1;
+        await db.SaveChangesAsync();
+        return Results.Ok(new MessageResponse("Visit marked complete and attendance history updated."));
+    }
+
+    private static async Task<IResult> MarkNoShowAsync(Guid id, AccessFlowDbContext db)
+    {
+        var appointment = await db.Appointments.Include(x => x.Patient).SingleOrDefaultAsync(x => x.Id == id);
+        if (appointment is null) return Results.NotFound();
+        if (appointment.Status is not (AppointmentStatus.Scheduled or AppointmentStatus.Confirmed))
+        {
+            return Results.Conflict(new { message = "Only an unattended scheduled visit can be marked no-show." });
+        }
+        if (DateTimeOffset.UtcNow < appointment.StartsAtUtc)
+        {
+            return Results.Conflict(new { message = "A visit cannot be marked no-show before its start time." });
+        }
+
+        appointment.Status = AppointmentStatus.NoShow;
+        appointment.Patient!.PriorAppointments += 1;
+        appointment.Patient.PriorNoShows += 1;
+        await db.SaveChangesAsync();
+        return Results.Ok(new MessageResponse("Visit marked no-show and attendance history updated."));
+    }
+
     private static async Task<IResult> CancelAppointmentAsync(Guid id, CancelAppointmentRequest request, AccessFlowDbContext db)
     {
         await using var transaction = await db.Database.BeginTransactionAsync();
@@ -116,9 +230,9 @@ internal static class SchedulingEndpoints
         {
             return Results.Ok(new MessageResponse("Appointment was already cancelled."));
         }
-        if (appointment.Status is AppointmentStatus.Completed or AppointmentStatus.NoShow)
+        if (appointment.Status is not (AppointmentStatus.Scheduled or AppointmentStatus.Confirmed))
         {
-            return Results.Conflict(new { message = "A completed visit cannot be cancelled." });
+            return Results.Conflict(new { message = "Only a scheduled or confirmed visit can be cancelled." });
         }
 
         appointment.Status = AppointmentStatus.Cancelled;
@@ -165,6 +279,9 @@ internal static class SchedulingEndpoints
 
     private static async Task<IResult> CreateWaitlistAsync(CreateWaitlistRequest request, AccessFlowDbContext db)
     {
+        var patientValidation = ValidatePatient(request.PatientName, request.PatientEmail);
+        if (patientValidation is not null) return patientValidation;
+
         if (request.LatestAtUtc <= request.EarliestAtUtc || request.LatestAtUtc <= DateTimeOffset.UtcNow)
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["dateRange"] = ["Choose a valid future date range."] });
@@ -174,6 +291,11 @@ internal static class SchedulingEndpoints
         if (visitType is null)
         {
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["visitTypeId"] = ["Visit type is invalid."] });
+        }
+        if (request.PreferredProviderId is Guid preferredProviderId
+            && !await db.Providers.AnyAsync(x => x.Id == preferredProviderId && x.ClinicId == visitType.ClinicId))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["preferredProviderId"] = ["Preferred provider is invalid."] });
         }
 
         var normalizedEmail = request.PatientEmail.Trim().ToLowerInvariant();
@@ -185,7 +307,7 @@ internal static class SchedulingEndpoints
                 ClinicId = visitType.ClinicId,
                 FullName = request.PatientName.Trim(),
                 Email = normalizedEmail,
-                Phone = request.PatientPhone
+                Phone = NormalizeOptional(request.PatientPhone)
             };
             db.Patients.Add(patient);
         }
@@ -209,4 +331,21 @@ internal static class SchedulingEndpoints
         await db.SaveChangesAsync();
         return Results.Created($"/api/waitlist/{entry.Id}", new { entry.Id });
     }
+
+    private static IResult? ValidatePatient(string? name, string? email)
+    {
+        var errors = new Dictionary<string, string[]>();
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 120)
+        {
+            errors["patientName"] = ["Enter a patient name of 120 characters or fewer."];
+        }
+        if (string.IsNullOrWhiteSpace(email) || email.Trim().Length > 180 || !MailAddress.TryCreate(email.Trim(), out _))
+        {
+            errors["patientEmail"] = ["Enter a valid patient email address."];
+        }
+
+        return errors.Count == 0 ? null : Results.ValidationProblem(errors);
+    }
+
+    private static string? NormalizeOptional(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

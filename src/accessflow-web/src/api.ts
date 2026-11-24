@@ -1,4 +1,4 @@
-import type { ApiErrorShape, Dashboard, ModelStatus, User } from './types'
+import type { ApiErrorShape, Dashboard, ModelStatus, Provider, User, VisitType } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -47,10 +47,24 @@ export const api = {
     request<{ message: string }>('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
   dashboard: () => request<Dashboard>('/api/dashboard'),
   modelStatus: () => request<ModelStatus>('/api/model/status'),
+  providers: () => request<Provider[]>('/api/providers'),
+  visitTypes: () => request<VisitType[]>('/api/visit-types'),
+  createAppointment: (payload: { providerId: string; visitTypeId: string; startsAtUtc: string; patientName: string; patientEmail: string; patientPhone?: string }) =>
+    request('/api/appointments', { method: 'POST', body: JSON.stringify(payload) }),
   confirmAppointment: (id: string) =>
     request<{ message: string }>(`/api/appointments/${id}/confirm`, { method: 'POST' }),
+  rescheduleAppointment: (id: string, startsAtUtc: string) =>
+    request<{ message: string }>(`/api/appointments/${id}/reschedule`, { method: 'POST', body: JSON.stringify({ startsAtUtc }) }),
+  checkInAppointment: (id: string) =>
+    request<{ message: string }>(`/api/appointments/${id}/check-in`, { method: 'POST' }),
+  completeAppointment: (id: string) =>
+    request<{ message: string }>(`/api/appointments/${id}/complete`, { method: 'POST' }),
+  markNoShow: (id: string) =>
+    request<{ message: string }>(`/api/appointments/${id}/no-show`, { method: 'POST' }),
   cancelAppointment: (id: string, reason: string) =>
     request<{ message: string }>(`/api/appointments/${id}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  createWaitlist: (payload: { patientName: string; patientEmail: string; patientPhone?: string; visitTypeId: string; preferredProviderId?: string; earliestAtUtc: string; latestAtUtc: string }) =>
+    request('/api/waitlist', { method: 'POST', body: JSON.stringify(payload) }),
   acceptOffer: (token: string) =>
     request<{ message: string }>(`/api/offers/${token}/accept`, { method: 'POST' }),
   declineOffer: (token: string) =>

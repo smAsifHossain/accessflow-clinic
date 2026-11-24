@@ -28,7 +28,13 @@ In the second terminal, start the application API:
 dotnet run --project src/AccessFlow.Api --urls http://127.0.0.1:5100
 ```
 
-In the third terminal, start the web interface:
+In the third terminal, start the offer-expiry worker:
+
+```powershell
+dotnet run --project src/AccessFlow.Worker
+```
+
+In the fourth terminal, start the web interface:
 
 ```powershell
 pnpm --dir src/accessflow-web install
@@ -62,7 +68,10 @@ The single-node `-m:1` option avoids concurrent MSBuild worker restrictions in c
 - Track active sessions and revoke another session.
 - Review upcoming appointments, status, providers, and versioned risk predictions.
 - Inspect human-readable factors behind each attendance-risk score.
+- Create and reschedule appointments with provider collision checks and immediate ML rescoring.
 - Confirm a visit and immediately refresh its risk score.
+- Check patients in, complete attended visits, and mark eligible past visits as no-shows.
+- Add patients to the smart waitlist with visit, date-range, and provider preferences.
 - Cancel a visit and transactionally offer the opening to the oldest eligible waitlist request.
 - Accept or decline a time-limited offer, including expiry and double-booking safeguards.
 - Use responsive staff views for overview, schedule, waitlist, and model monitoring.

@@ -74,6 +74,20 @@ export interface ModelStatus {
   detail: string
 }
 
+export interface Provider {
+  id: string
+  name: string
+  specialty: string
+  initials: string
+  accentColor: string
+}
+
+export interface VisitType {
+  id: string
+  name: string
+  durationMinutes: number
+}
+
 export interface ApiErrorShape {
   title?: string
   detail?: string

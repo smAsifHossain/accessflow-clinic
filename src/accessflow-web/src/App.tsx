@@ -1,6 +1,6 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from 'react'
 import { api, ApiError } from './api'
-import type { Appointment, Dashboard, ModelStatus, Offer, User, WaitlistEntry } from './types'
+import type { Appointment, Dashboard, ModelStatus, Offer, Provider, User, VisitType, WaitlistEntry } from './types'
 
 type AuthMode = 'login' | 'register' | 'forgot'
 type View = 'overview' | 'schedule' | 'waitlist' | 'model'
@@ -36,6 +36,8 @@ export default function App() {
   const [modelStatus, setModelStatus] = useState<ModelStatus | null>(null)
   const [view, setView] = useState<View>('overview')
   const [selected, setSelected] = useState<Appointment | null>(null)
+  const [createModal, setCreateModal] = useState<'appointment' | 'waitlist' | null>(null)
+  const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null)
   const [toast, setToast] = useState<string | null>(null)
 
   const loadDashboard = useCallback(async (currentUser: User) => {
@@ -93,6 +95,13 @@ export default function App() {
     }
   }
 
+  const created = async (message: string) => {
+    setCreateModal(null)
+    setRescheduleTarget(null)
+    setToast(message)
+    await refresh()
+  }
+
   const logout = async () => {
     await api.logout()
     setUser(null)
@@ -107,12 +116,15 @@ export default function App() {
         <Header clinicName={dashboard.clinicName} user={user} onRefresh={() => void refresh()} />
         <div className="content-frame">
           {view === 'overview' && <Overview dashboard={dashboard} modelStatus={modelStatus} onSelect={setSelected} onConfirm={(item) => void mutate(() => api.confirmAppointment(item.id))} onCancel={(item) => void mutate(() => api.cancelAppointment(item.id, 'Cancelled by clinic operations'))} onAccept={(offer) => void mutate(() => api.acceptOffer(offer.publicToken))} />}
-          {view === 'schedule' && <Schedule appointments={dashboard.appointments} onSelect={setSelected} onConfirm={(item) => void mutate(() => api.confirmAppointment(item.id))} onCancel={(item) => void mutate(() => api.cancelAppointment(item.id, 'Cancelled by clinic operations'))} />}
-          {view === 'waitlist' && <WaitlistPanel entries={dashboard.waitlist} offers={dashboard.offers} onAccept={(offer) => void mutate(() => api.acceptOffer(offer.publicToken))} onDecline={(offer) => void mutate(() => api.declineOffer(offer.publicToken))} />}
+          {view === 'schedule' && <Schedule appointments={dashboard.appointments} onCreate={() => setCreateModal('appointment')} onSelect={setSelected} onConfirm={(item) => void mutate(() => api.confirmAppointment(item.id))} onCancel={(item) => void mutate(() => api.cancelAppointment(item.id, 'Cancelled by clinic operations'))} />}
+          {view === 'waitlist' && <WaitlistPanel entries={dashboard.waitlist} offers={dashboard.offers} onCreate={() => setCreateModal('waitlist')} onAccept={(offer) => void mutate(() => api.acceptOffer(offer.publicToken))} onDecline={(offer) => void mutate(() => api.declineOffer(offer.publicToken))} />}
           {view === 'model' && <ModelPanel dashboard={dashboard} modelStatus={modelStatus} />}
         </div>
       </main>
-      {selected && <RiskDrawer appointment={selected} onClose={() => setSelected(null)} onConfirm={() => void mutate(() => api.confirmAppointment(selected.id))} />}
+      {selected && <RiskDrawer appointment={selected} onClose={() => setSelected(null)} onConfirm={() => void mutate(() => api.confirmAppointment(selected.id))} onReschedule={() => { setRescheduleTarget(selected); setSelected(null) }} onCheckIn={() => void mutate(() => api.checkInAppointment(selected.id))} onComplete={() => void mutate(() => api.completeAppointment(selected.id))} onNoShow={() => void mutate(() => api.markNoShow(selected.id))} />}
+      {createModal === 'appointment' && <AppointmentModal onClose={() => setCreateModal(null)} onCreated={(message) => void created(message)} />}
+      {createModal === 'waitlist' && <WaitlistModal onClose={() => setCreateModal(null)} onCreated={(message) => void created(message)} />}
+      {rescheduleTarget && <RescheduleModal appointment={rescheduleTarget} onClose={() => setRescheduleTarget(null)} onCreated={(message) => void created(message)} />}
       {toast && <div className="toast" role="status"><span><Icon name="check" size={16} /></span>{toast}</div>}
     </div>
   )
@@ -251,7 +263,7 @@ function PanelHeading({ title, subtitle, action }: { title: string; subtitle: st
 }
 
 function AppointmentTable({ appointments, onSelect, onConfirm, onCancel }: { appointments: Appointment[]; onSelect: (item: Appointment) => void; onConfirm: (item: Appointment) => void; onCancel: (item: Appointment) => void }) {
-  return <div className="appointment-table"><div className="table-head"><span>Time</span><span>Patient</span><span>Visit</span><span>Provider</span><span>Risk</span><span>Status</span><span /></div>{appointments.map((item) => <div className="appointment-row" key={item.id} role="button" tabIndex={0} onClick={() => onSelect(item)} onKeyDown={(event) => { if (event.key === 'Enter') onSelect(item) }}><div className="time-cell"><strong>{timeOnly.format(new Date(item.startsAtUtc))}</strong><small>{shortDate.format(new Date(item.startsAtUtc))}</small></div><div className="patient-cell"><span className="mini-avatar">{initials(item.patientName)}</span><div><strong>{item.patientName}</strong><small>{item.patientEmail}</small></div></div><div><strong>{item.visitType}</strong><small>{item.locationName}</small></div><div className="provider-cell"><span style={{ background: item.providerColor }}>{item.providerInitials}</span><small>{item.providerName.replace('Dr. ', '')}</small></div><div><RiskPill appointment={item} /></div><div><StatusPill status={item.status} /></div><div className="row-actions" onClick={(event) => event.stopPropagation()}>{item.status !== 'Confirmed' && <button title="Confirm appointment" onClick={() => onConfirm(item)}><Icon name="check" /></button>}<button title="Cancel appointment" onClick={() => onCancel(item)}><Icon name="close" /></button></div></div>)}</div>
+  return <div className="appointment-table"><div className="table-head"><span>Time</span><span>Patient</span><span>Visit</span><span>Provider</span><span>Risk</span><span>Status</span><span /></div>{appointments.map((item) => { const active = item.status === 'Scheduled' || item.status === 'Confirmed'; return <div className="appointment-row" key={item.id} role="button" tabIndex={0} onClick={() => onSelect(item)} onKeyDown={(event) => { if (event.key === 'Enter') onSelect(item) }}><div className="time-cell"><strong>{timeOnly.format(new Date(item.startsAtUtc))}</strong><small>{shortDate.format(new Date(item.startsAtUtc))}</small></div><div className="patient-cell"><span className="mini-avatar">{initials(item.patientName)}</span><div><strong>{item.patientName}</strong><small>{item.patientEmail}</small></div></div><div><strong>{item.visitType}</strong><small>{item.locationName}</small></div><div className="provider-cell"><span style={{ background: item.providerColor }}>{item.providerInitials}</span><small>{item.providerName.replace('Dr. ', '')}</small></div><div><RiskPill appointment={item} /></div><div><StatusPill status={item.status} /></div><div className="row-actions" onClick={(event) => event.stopPropagation()}>{active && item.status !== 'Confirmed' && <button title="Confirm appointment" onClick={() => onConfirm(item)}><Icon name="check" /></button>}{active && <button title="Cancel appointment" onClick={() => onCancel(item)}><Icon name="close" /></button>}</div></div>})}</div>
 }
 
 function RiskPill({ appointment }: { appointment: Appointment }) {
@@ -270,12 +282,12 @@ function OfferCard({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (of
   return <div className="offer-card"><div className="offer-icon"><Icon name="clock" /></div><div><span>Expires {timeOnly.format(new Date(offer.expiresAtUtc))}</span><strong>{offer.patientName}</strong><p>{dateTime.format(new Date(offer.startsAtUtc))} with {offer.providerName}</p><div><button className="small-primary" onClick={() => onAccept(offer)}>Accept for patient</button>{onDecline && <button className="small-quiet" onClick={() => onDecline(offer)}>Decline</button>}</div></div></div>
 }
 
-function Schedule({ appointments, onSelect, onConfirm, onCancel }: { appointments: Appointment[]; onSelect: (item: Appointment) => void; onConfirm: (item: Appointment) => void; onCancel: (item: Appointment) => void }) {
-  return <><section className="page-heading compact"><div><span className="eyebrow">Clinic schedule</span><h1>Upcoming appointments</h1><p>Review attendance risk and take action before capacity is lost.</p></div><span className="count-chip">{appointments.length} upcoming</span></section><section className="panel full-panel"><AppointmentTable appointments={appointments} onSelect={onSelect} onConfirm={onConfirm} onCancel={onCancel} /></section></>
+function Schedule({ appointments, onCreate, onSelect, onConfirm, onCancel }: { appointments: Appointment[]; onCreate: () => void; onSelect: (item: Appointment) => void; onConfirm: (item: Appointment) => void; onCancel: (item: Appointment) => void }) {
+  return <><section className="page-heading compact"><div><span className="eyebrow">Clinic schedule</span><h1>Upcoming appointments</h1><p>Review attendance risk and take action before capacity is lost.</p></div><div className="page-actions"><span className="count-chip">{appointments.length} upcoming</span><button className="primary-button" onClick={onCreate}>New appointment <span>+</span></button></div></section><section className="panel full-panel"><AppointmentTable appointments={appointments} onSelect={onSelect} onConfirm={onConfirm} onCancel={onCancel} /></section></>
 }
 
-function WaitlistPanel({ entries, offers, onAccept, onDecline }: { entries: WaitlistEntry[]; offers: Offer[]; onAccept: (offer: Offer) => void; onDecline: (offer: Offer) => void }) {
-  return <><section className="page-heading compact"><div><span className="eyebrow">Capacity recovery</span><h1>Smart waitlist</h1><p>Eligible patients are matched by visit type, provider preference, date range, and queue age.</p></div><span className="count-chip">{entries.length} active</span></section><div className="two-column"><section className="panel"><PanelHeading title="Patient queue" subtitle="Oldest eligible request receives the first offer" /><WaitlistList entries={entries} /></section><section className="panel"><PanelHeading title="Pending offers" subtitle="Offers expire after 30 minutes" />{offers.length ? offers.map((offer) => <OfferCard key={offer.id} offer={offer} onAccept={onAccept} onDecline={onDecline} />) : <EmptyState icon="clock" title="No offer in flight" text="When an appointment is cancelled, AccessFlow will match this queue." />}</section></div></>
+function WaitlistPanel({ entries, offers, onCreate, onAccept, onDecline }: { entries: WaitlistEntry[]; offers: Offer[]; onCreate: () => void; onAccept: (offer: Offer) => void; onDecline: (offer: Offer) => void }) {
+  return <><section className="page-heading compact"><div><span className="eyebrow">Capacity recovery</span><h1>Smart waitlist</h1><p>Eligible patients are matched by visit type, provider preference, date range, and queue age.</p></div><div className="page-actions"><span className="count-chip">{entries.length} active</span><button className="primary-button" onClick={onCreate}>Add patient <span>+</span></button></div></section><div className="two-column"><section className="panel"><PanelHeading title="Patient queue" subtitle="Oldest eligible request receives the first offer" /><WaitlistList entries={entries} /></section><section className="panel"><PanelHeading title="Pending offers" subtitle="Offers expire after 30 minutes" />{offers.length ? offers.map((offer) => <OfferCard key={offer.id} offer={offer} onAccept={onAccept} onDecline={onDecline} />) : <EmptyState icon="clock" title="No offer in flight" text="When an appointment is cancelled, AccessFlow will match this queue." />}</section></div></>
 }
 
 function ModelPanel({ dashboard, modelStatus }: { dashboard: Dashboard; modelStatus: ModelStatus | null }) {
@@ -284,8 +296,120 @@ function ModelPanel({ dashboard, modelStatus }: { dashboard: Dashboard; modelSta
   return <><section className="page-heading compact"><div><span className="eyebrow">Prediction service</span><h1>Model insights</h1><p>Transparent signals, versioned outputs, and human-controlled interventions.</p></div><span className="model-chip"><i /> {modelStatus?.modelVersion ?? 'checking model…'}</span></section><div className="two-column model-columns"><section className="panel model-card"><span className="eyebrow">Current local model</span><h2>{modelLive ? 'ML.NET LightGBM inference is live' : 'Explainable fallback remains active'}</h2><p>{modelLive ? 'A trained LightGBM classifier is loaded by the dedicated .NET inference service. It scores booking lead time, attendance history, confirmation state, and appointment hour while the API preserves human-readable intervention factors.' : 'The API automatically uses its deterministic logistic baseline when the model process is unavailable. This keeps scheduling operational while surfacing the serving state to staff.'}</p><div className="model-facts"><div><span>Model</span><strong>{modelStatus?.modelVersion ?? 'Loading'}</strong></div><div><span>Thresholds</span><strong>28% · 55%</strong></div><div><span>Serving</span><strong>{modelStatus?.servingMode ?? 'Checking…'}</strong></div><div><span>Fallback</span><strong>Automatic · deterministic</strong></div></div></section><section className="panel distribution-card"><PanelHeading title="Upcoming risk distribution" subtitle="Live scores from the next seven days" />{distribution.map((item) => <div className="distribution-row" key={item.level}><span>{item.level}</span><div><i className={item.level.toLowerCase()} style={{ width: `${Math.max(7, item.count / Math.max(1, dashboard.appointments.length) * 100)}%` }} /></div><strong>{item.count}</strong></div>)}<p className="model-note"><Icon name="shield" size={17} /> Predictions support staff decisions; they never cancel, deny, or overbook automatically.</p></section></div></>
 }
 
-function RiskDrawer({ appointment, onClose, onConfirm }: { appointment: Appointment; onClose: () => void; onConfirm: () => void }) {
-  return <div className="drawer-backdrop" onMouseDown={onClose}><aside className="risk-drawer" onMouseDown={(event) => event.stopPropagation()}><button className="drawer-close" onClick={onClose}><Icon name="close" /></button><span className="eyebrow">Prediction detail</span><div className="drawer-person"><span className="large-avatar">{initials(appointment.patientName)}</span><div><h2>{appointment.patientName}</h2><p>{appointment.visitType} · {dateTime.format(new Date(appointment.startsAtUtc))}</p></div></div><div className={`risk-hero ${appointment.riskLevel.toLowerCase()}`}><div><span>Non-attendance risk</span><strong>{Math.round(appointment.riskProbability * 100)}<small>%</small></strong></div><RiskPill appointment={appointment} /></div><section className="factor-section"><h3>Why this score</h3><p>Signals are directional explanations, not clinical judgments.</p>{appointment.riskFactors.map((factor) => <div className="factor-row" key={factor.label}><span className={factor.impact}><Icon name={factor.impact === 'decreases' ? 'check' : 'arrow'} size={15} /></span><div><strong>{factor.label}</strong><p>{factor.detail}</p></div><small>{factor.impact}</small></div>)}</section><div className="model-version"><Icon name="spark" /><div><span>Model version</span><strong>{appointment.modelVersion}</strong></div></div>{appointment.status !== 'Confirmed' && <button className="primary-button full" onClick={onConfirm}>Mark patient confirmed <Icon name="check" /></button>}<button className="secondary-button full" onClick={onClose}>Close details</button></aside></div>
+function RiskDrawer({ appointment, onClose, onConfirm, onReschedule, onCheckIn, onComplete, onNoShow }: { appointment: Appointment; onClose: () => void; onConfirm: () => void; onReschedule: () => void; onCheckIn: () => void; onComplete: () => void; onNoShow: () => void }) {
+  const active = appointment.status === 'Scheduled' || appointment.status === 'Confirmed'
+  const canMarkNoShow = active && new Date(appointment.startsAtUtc) <= new Date()
+  return <div className="drawer-backdrop" onMouseDown={onClose}><aside className="risk-drawer" onMouseDown={(event) => event.stopPropagation()}><button className="drawer-close" onClick={onClose}><Icon name="close" /></button><span className="eyebrow">Prediction detail</span><div className="drawer-person"><span className="large-avatar">{initials(appointment.patientName)}</span><div><h2>{appointment.patientName}</h2><p>{appointment.visitType} · {dateTime.format(new Date(appointment.startsAtUtc))}</p></div></div><div className={`risk-hero ${appointment.riskLevel.toLowerCase()}`}><div><span>Non-attendance risk</span><strong>{Math.round(appointment.riskProbability * 100)}<small>%</small></strong></div><RiskPill appointment={appointment} /></div><section className="factor-section"><h3>Why this score</h3><p>Signals are directional explanations, not clinical judgments.</p>{appointment.riskFactors.map((factor) => <div className="factor-row" key={factor.label}><span className={factor.impact}><Icon name={factor.impact === 'decreases' ? 'check' : 'arrow'} size={15} /></span><div><strong>{factor.label}</strong><p>{factor.detail}</p></div><small>{factor.impact}</small></div>)}</section><div className="model-version"><Icon name="spark" /><div><span>Model version</span><strong>{appointment.modelVersion}</strong></div></div><div className="drawer-actions">{active && appointment.status !== 'Confirmed' && <button className="primary-button full" onClick={onConfirm}>Mark patient confirmed <Icon name="check" /></button>}{active && <><button className="secondary-button full" onClick={onCheckIn}>Check patient in</button><button className="secondary-button full" onClick={onReschedule}>Reschedule visit</button></>}{appointment.status === 'CheckedIn' && <button className="primary-button full" onClick={onComplete}>Complete visit <Icon name="check" /></button>}{canMarkNoShow && <button className="danger-button full" onClick={onNoShow}>Mark no-show</button>}</div><button className="secondary-button full" onClick={onClose}>Close details</button></aside></div>
+}
+
+function AppointmentModal({ onClose, onCreated }: { onClose: () => void; onCreated: (message: string) => void }) {
+  const [providers, setProviders] = useState<Provider[]>([])
+  const [visitTypes, setVisitTypes] = useState<VisitType[]>([])
+  const [providerId, setProviderId] = useState('')
+  const [visitTypeId, setVisitTypeId] = useState('')
+  const [patientName, setPatientName] = useState('')
+  const [patientEmail, setPatientEmail] = useState('')
+  const [patientPhone, setPatientPhone] = useState('')
+  const [startsAt, setStartsAt] = useState(() => toLocalInputValue(nextBookableTime()))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    void Promise.all([api.providers(), api.visitTypes()])
+      .then(([providerData, visitTypeData]) => {
+        setProviders(providerData)
+        setVisitTypes(visitTypeData)
+        setProviderId(providerData[0]?.id ?? '')
+        setVisitTypeId(visitTypeData[0]?.id ?? '')
+      })
+      .catch((cause) => setError(cause instanceof Error ? cause.message : 'Reference data could not be loaded.'))
+  }, [])
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await api.createAppointment({ providerId, visitTypeId, startsAtUtc: new Date(startsAt).toISOString(), patientName, patientEmail, patientPhone: patientPhone || undefined })
+      onCreated('Appointment scheduled and scored successfully.')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The appointment could not be scheduled.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <ModalFrame title="Schedule an appointment" subtitle="The attendance model will score the visit immediately." onClose={onClose}><form onSubmit={(event) => void submit(event)}><div className="form-grid"><Field label="Patient name"><input value={patientName} onChange={(event) => setPatientName(event.target.value)} autoComplete="name" required maxLength={120} /></Field><Field label="Patient email"><input type="email" value={patientEmail} onChange={(event) => setPatientEmail(event.target.value)} autoComplete="email" required maxLength={180} /></Field><Field label="Phone (optional)"><input type="tel" value={patientPhone} onChange={(event) => setPatientPhone(event.target.value)} autoComplete="tel" maxLength={30} /></Field><Field label="Start time"><input type="datetime-local" value={startsAt} min={toLocalInputValue(new Date())} onChange={(event) => setStartsAt(event.target.value)} required /></Field><Field label="Provider"><select value={providerId} onChange={(event) => setProviderId(event.target.value)} required disabled={!providers.length}><option value="">Select a provider</option>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name} · {provider.specialty}</option>)}</select></Field><Field label="Visit type"><select value={visitTypeId} onChange={(event) => setVisitTypeId(event.target.value)} required disabled={!visitTypes.length}><option value="">Select a visit type</option>{visitTypes.map((visitType) => <option key={visitType.id} value={visitType.id}>{visitType.name} · {visitType.durationMinutes} min</option>)}</select></Field></div>{error && <div className="form-message error">{error}</div>}<FormActions busy={busy} submitLabel="Schedule appointment" onClose={onClose} /></form></ModalFrame>
+}
+
+function WaitlistModal({ onClose, onCreated }: { onClose: () => void; onCreated: (message: string) => void }) {
+  const [providers, setProviders] = useState<Provider[]>([])
+  const [visitTypes, setVisitTypes] = useState<VisitType[]>([])
+  const [visitTypeId, setVisitTypeId] = useState('')
+  const [preferredProviderId, setPreferredProviderId] = useState('')
+  const [patientName, setPatientName] = useState('')
+  const [patientEmail, setPatientEmail] = useState('')
+  const [patientPhone, setPatientPhone] = useState('')
+  const [earliestAt, setEarliestAt] = useState(() => toLocalInputValue(nextBookableTime()))
+  const [latestAt, setLatestAt] = useState(() => toLocalInputValue(new Date(Date.now() + 14 * 86_400_000)))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    void Promise.all([api.providers(), api.visitTypes()])
+      .then(([providerData, visitTypeData]) => {
+        setProviders(providerData)
+        setVisitTypes(visitTypeData)
+        setVisitTypeId(visitTypeData[0]?.id ?? '')
+      })
+      .catch((cause) => setError(cause instanceof Error ? cause.message : 'Reference data could not be loaded.'))
+  }, [])
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await api.createWaitlist({ patientName, patientEmail, patientPhone: patientPhone || undefined, visitTypeId, preferredProviderId: preferredProviderId || undefined, earliestAtUtc: new Date(earliestAt).toISOString(), latestAtUtc: new Date(latestAt).toISOString() })
+      onCreated('Patient added to the smart waitlist.')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The waitlist request could not be created.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <ModalFrame title="Add to smart waitlist" subtitle="Define the patient’s acceptable window and provider preference." onClose={onClose}><form onSubmit={(event) => void submit(event)}><div className="form-grid"><Field label="Patient name"><input value={patientName} onChange={(event) => setPatientName(event.target.value)} autoComplete="name" required maxLength={120} /></Field><Field label="Patient email"><input type="email" value={patientEmail} onChange={(event) => setPatientEmail(event.target.value)} autoComplete="email" required maxLength={180} /></Field><Field label="Phone (optional)"><input type="tel" value={patientPhone} onChange={(event) => setPatientPhone(event.target.value)} autoComplete="tel" maxLength={30} /></Field><Field label="Visit type"><select value={visitTypeId} onChange={(event) => setVisitTypeId(event.target.value)} required disabled={!visitTypes.length}><option value="">Select a visit type</option>{visitTypes.map((visitType) => <option key={visitType.id} value={visitType.id}>{visitType.name} · {visitType.durationMinutes} min</option>)}</select></Field><Field label="Earliest acceptable time"><input type="datetime-local" value={earliestAt} min={toLocalInputValue(new Date())} onChange={(event) => setEarliestAt(event.target.value)} required /></Field><Field label="Latest acceptable time"><input type="datetime-local" value={latestAt} min={earliestAt} onChange={(event) => setLatestAt(event.target.value)} required /></Field><Field label="Preferred provider"><select value={preferredProviderId} onChange={(event) => setPreferredProviderId(event.target.value)}><option value="">Any available provider</option>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name} · {provider.specialty}</option>)}</select></Field></div>{error && <div className="form-message error">{error}</div>}<FormActions busy={busy} submitLabel="Add to waitlist" onClose={onClose} /></form></ModalFrame>
+}
+
+function RescheduleModal({ appointment, onClose, onCreated }: { appointment: Appointment; onClose: () => void; onCreated: (message: string) => void }) {
+  const [startsAt, setStartsAt] = useState(() => toLocalInputValue(new Date(appointment.startsAtUtc)))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await api.rescheduleAppointment(appointment.id, new Date(startsAt).toISOString())
+      onCreated('Appointment rescheduled and risk score refreshed.')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The appointment could not be rescheduled.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <ModalFrame title="Reschedule visit" subtitle={`${appointment.patientName} · ${appointment.visitType}`} onClose={onClose}><form onSubmit={(event) => void submit(event)}><Field label="New start time"><input type="datetime-local" value={startsAt} min={toLocalInputValue(new Date())} onChange={(event) => setStartsAt(event.target.value)} required /></Field><p className="form-note">Rescheduling resets patient confirmation and recalculates non-attendance risk.</p>{error && <div className="form-message error">{error}</div>}<FormActions busy={busy} submitLabel="Save new time" onClose={onClose} /></form></ModalFrame>
+}
+
+function ModalFrame({ title, subtitle, onClose, children }: { title: string; subtitle: string; onClose: () => void; children: ReactNode }) {
+  return <div className="modal-backdrop" onMouseDown={onClose}><section className="form-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" onMouseDown={(event) => event.stopPropagation()}><button className="drawer-close" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" /></button><div className="modal-heading"><span className="eyebrow">Clinic operations</span><h2 id="modal-title">{title}</h2><p>{subtitle}</p></div>{children}</section></div>
+}
+
+function FormActions({ busy, submitLabel, onClose }: { busy: boolean; submitLabel: string; onClose: () => void }) {
+  return <div className="form-actions"><button className="secondary-button" type="button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? 'Saving…' : submitLabel}</button></div>
 }
 
 function EmptyState({ icon, title, text }: { icon: IconName; title: string; text: string }) {
@@ -294,4 +418,15 @@ function EmptyState({ icon, title, text }: { icon: IconName; title: string; text
 
 function initials(name: string) {
   return name.split(' ').filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
+}
+
+function nextBookableTime() {
+  const value = new Date(Date.now() + 24 * 60 * 60 * 1000)
+  value.setMinutes(0, 0, 0)
+  return value
+}
+
+function toLocalInputValue(value: Date) {
+  const local = new Date(value.getTime() - value.getTimezoneOffset() * 60_000)
+  return local.toISOString().slice(0, 16)
 }
