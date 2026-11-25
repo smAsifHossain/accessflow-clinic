@@ -6,7 +6,17 @@ The repository contains a working local vertical slice on the `codex/local-mvp` 
 
 ## Run locally
 
-Prerequisites: .NET 10 SDK, Node.js 24+, pnpm 11+, and PostgreSQL 17.
+Prerequisites: .NET 10 SDK, Node.js 24+, and pnpm 11+. PostgreSQL 17 can be downloaded automatically by the launcher.
+
+The recommended Windows workflow starts the complete stack as hidden background processes, waits for every dependency, and writes logs and PID files under the ignored `.tools` directory:
+
+```powershell
+.\tools\start-local.ps1
+```
+
+Use `.\tools\status-local.ps1` to verify all four service ports plus the background worker and `.\tools\stop-local.ps1` for a controlled shutdown. Pass `-NoBuild` to `start-local.ps1` when the solution is already built.
+
+### Manual startup
 
 Start PostgreSQL first. On Windows, the zero-install bootstrap downloads the official portable PostgreSQL binaries into the ignored `.tools` directory, initializes the local cluster, and creates the `accessflow` database:
 

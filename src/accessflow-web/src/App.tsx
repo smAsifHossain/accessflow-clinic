@@ -4,6 +4,7 @@ import type { Appointment, Dashboard, DemoEmail, ModelStatus, Offer, Provider, S
 
 type AuthMode = 'login' | 'register' | 'forgot' | 'reset'
 type View = 'overview' | 'schedule' | 'waitlist' | 'model' | 'account'
+type Toast = { message: string; tone: 'success' | 'error' }
 type IconName = 'grid' | 'calendar' | 'users' | 'spark' | 'logout' | 'refresh' | 'clock' | 'arrow' | 'shield' | 'mail' | 'check' | 'close'
 
 const iconPaths: Record<IconName, ReactNode> = {
@@ -38,8 +39,9 @@ export default function App() {
   const [selected, setSelected] = useState<Appointment | null>(null)
   const [createModal, setCreateModal] = useState<'appointment' | 'waitlist' | null>(null)
   const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null)
+  const [cancelTarget, setCancelTarget] = useState<Appointment | null>(null)
   const [resetIntent, setResetIntent] = useState<{ email: string; token: string } | null>(null)
-  const [toast, setToast] = useState<string | null>(null)
+  const [toast, setToast] = useState<Toast | null>(null)
 
   const loadDashboard = useCallback(async (currentUser: User) => {
     const isStaff = currentUser.roles.some((role) => ['Administrator', 'Scheduler', 'Clinician'].includes(role))
@@ -75,9 +77,18 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [toast])
 
+  const logout = async () => {
+    await api.logout()
+    setView('overview')
+    setUser(null)
+    setDashboard(null)
+    setModelStatus(null)
+  }
+
   if (booting) return <LoadingScreen />
-  if (!user) return <AuthScreen initialReset={resetIntent} onResetComplete={() => setResetIntent(null)} onAuthenticated={async (authenticated) => { setResetIntent(null); setUser(authenticated); await loadDashboard(authenticated) }} />
-  if (!dashboard) return <PatientHome user={user} onLogout={() => setUser(null)} />
+  if (!user) return <AuthScreen initialReset={resetIntent} onResetComplete={() => setResetIntent(null)} onAuthenticated={async (authenticated) => { setResetIntent(null); setView('overview'); setUser(authenticated); await loadDashboard(authenticated) }} />
+  if (!dashboard) return <PatientHome user={user} onLogout={logout} />
+  const canManageClinic = user.roles.some((role) => role === 'Administrator' || role === 'Scheduler')
 
   const refresh = async () => {
     const updated = await api.dashboard()
@@ -88,26 +99,35 @@ export default function App() {
   const mutate = async (action: () => Promise<{ message: string }>) => {
     try {
       const result = await action()
-      setToast(result.message)
+      setToast({ message: result.message, tone: 'success' })
       setSelected(null)
       await refresh()
     } catch (error) {
-      setToast(error instanceof Error ? error.message : 'The action could not be completed.')
+      setToast({ message: error instanceof Error ? error.message : 'The action could not be completed.', tone: 'error' })
     }
   }
 
   const created = async (message: string) => {
     setCreateModal(null)
     setRescheduleTarget(null)
-    setToast(message)
+    setToast({ message, tone: 'success' })
     await refresh()
   }
 
-  const logout = async () => {
-    await api.logout()
-    setUser(null)
-    setDashboard(null)
-    setModelStatus(null)
+  const refreshWithFeedback = async () => {
+    try {
+      await refresh()
+      setToast({ message: 'Workspace data refreshed.', tone: 'success' })
+    } catch (error) {
+      setToast({ message: error instanceof Error ? error.message : 'Workspace data could not be refreshed.', tone: 'error' })
+    }
+  }
+
+  const cancelled = async (message: string) => {
+    setCancelTarget(null)
+    setSelected(null)
+    setToast({ message, tone: 'success' })
+    await refresh()
   }
 
   const beginPasswordReset = async (email: string, token: string) => {
@@ -122,20 +142,21 @@ export default function App() {
     <div className="app-shell">
       <Sidebar view={view} setView={setView} user={user} waitlistCount={dashboard.metrics.activeWaitlist} onLogout={logout} />
       <main className="main-content">
-        <Header clinicName={dashboard.clinicName} user={user} onRefresh={() => void refresh()} />
+        <Header clinicName={dashboard.clinicName} user={user} onRefresh={refreshWithFeedback} onAccount={() => setView('account')} />
         <div className="content-frame">
-          {view === 'overview' && <Overview dashboard={dashboard} modelStatus={modelStatus} onSelect={setSelected} onConfirm={(item) => void mutate(() => api.confirmAppointment(item.id))} onCancel={(item) => void mutate(() => api.cancelAppointment(item.id, 'Cancelled by clinic operations'))} onAccept={(offer) => void mutate(() => api.acceptOffer(offer.publicToken))} />}
-          {view === 'schedule' && <Schedule appointments={dashboard.appointments} onCreate={() => setCreateModal('appointment')} onSelect={setSelected} onConfirm={(item) => void mutate(() => api.confirmAppointment(item.id))} onCancel={(item) => void mutate(() => api.cancelAppointment(item.id, 'Cancelled by clinic operations'))} />}
-          {view === 'waitlist' && <WaitlistPanel entries={dashboard.waitlist} offers={dashboard.offers} onCreate={() => setCreateModal('waitlist')} onAccept={(offer) => void mutate(() => api.acceptOffer(offer.publicToken))} onDecline={(offer) => void mutate(() => api.declineOffer(offer.publicToken))} />}
+          {view === 'overview' && <Overview dashboard={dashboard} modelStatus={modelStatus} canManageClinic={canManageClinic} onViewSchedule={() => setView('schedule')} onSelect={setSelected} onConfirm={(item) => void mutate(() => api.confirmAppointment(item.id))} onCancel={setCancelTarget} onAccept={(offer) => void mutate(() => api.acceptOffer(offer.publicToken))} />}
+          {view === 'schedule' && <Schedule appointments={dashboard.appointments} canManageClinic={canManageClinic} onCreate={() => setCreateModal('appointment')} onSelect={setSelected} onConfirm={(item) => void mutate(() => api.confirmAppointment(item.id))} onCancel={setCancelTarget} />}
+          {view === 'waitlist' && <WaitlistPanel entries={dashboard.waitlist} offers={dashboard.offers} canManageClinic={canManageClinic} onCreate={() => setCreateModal('waitlist')} onAccept={(offer) => void mutate(() => api.acceptOffer(offer.publicToken))} onDecline={(offer) => void mutate(() => api.declineOffer(offer.publicToken))} />}
           {view === 'model' && <ModelPanel dashboard={dashboard} modelStatus={modelStatus} />}
-          {view === 'account' && <AccountPanel user={user} onUseReset={(email, token) => void beginPasswordReset(email, token)} />}
+          {view === 'account' && <AccountPanel user={user} onLogout={logout} onUseReset={(email, token) => void beginPasswordReset(email, token)} />}
         </div>
       </main>
-      {selected && <RiskDrawer appointment={selected} onClose={() => setSelected(null)} onConfirm={() => void mutate(() => api.confirmAppointment(selected.id))} onReschedule={() => { setRescheduleTarget(selected); setSelected(null) }} onCheckIn={() => void mutate(() => api.checkInAppointment(selected.id))} onComplete={() => void mutate(() => api.completeAppointment(selected.id))} onNoShow={() => void mutate(() => api.markNoShow(selected.id))} />}
+      {selected && <RiskDrawer appointment={selected} canManageClinic={canManageClinic} onClose={() => setSelected(null)} onConfirm={() => void mutate(() => api.confirmAppointment(selected.id))} onReschedule={() => { setRescheduleTarget(selected); setSelected(null) }} onCancel={() => { setCancelTarget(selected); setSelected(null) }} onCheckIn={() => void mutate(() => api.checkInAppointment(selected.id))} onComplete={() => void mutate(() => api.completeAppointment(selected.id))} onNoShow={() => void mutate(() => api.markNoShow(selected.id))} />}
       {createModal === 'appointment' && <AppointmentModal onClose={() => setCreateModal(null)} onCreated={(message) => void created(message)} />}
       {createModal === 'waitlist' && <WaitlistModal onClose={() => setCreateModal(null)} onCreated={(message) => void created(message)} />}
       {rescheduleTarget && <RescheduleModal appointment={rescheduleTarget} onClose={() => setRescheduleTarget(null)} onCreated={(message) => void created(message)} />}
-      {toast && <div className="toast" role="status"><span><Icon name="check" size={16} /></span>{toast}</div>}
+      {cancelTarget && <CancelAppointmentModal appointment={cancelTarget} onClose={() => setCancelTarget(null)} onCancelled={(message) => void cancelled(message)} />}
+      {toast && <div className={`toast ${toast.tone}`} role={toast.tone === 'error' ? 'alert' : 'status'}><span><Icon name={toast.tone === 'error' ? 'close' : 'check'} size={16} /></span>{toast.message}</div>}
     </div>
   )
 }
@@ -235,9 +256,8 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="field"><span>{label}</span>{children}</label>
 }
 
-function PatientHome({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const logout = async () => { await api.logout(); onLogout() }
-  return <div className="patient-page"><header><BrandMark compact /><button className="secondary-button" onClick={() => void logout()}><Icon name="logout" /> Sign out</button></header><main><span className="status-dot">Account active</span><h1>Welcome, {user.fullName.split(' ')[0]}.</h1><p>Your patient account is ready. Patient self-scheduling and offer links are the next portal milestone; the staff operations workspace is available through the local administrator demo.</p><div className="patient-card"><Icon name="shield" size={24} /><div><strong>Secure account created</strong><span>{user.email}</span></div></div></main></div>
+function PatientHome({ user, onLogout }: { user: User; onLogout: () => Promise<void> }) {
+  return <div className="patient-page"><header><BrandMark compact /><button className="secondary-button" onClick={() => void onLogout()}><Icon name="logout" /> Sign out</button></header><main><span className="status-dot">Account active</span><h1>Welcome, {user.fullName.split(' ')[0]}.</h1><p>Your patient account is ready. Patient self-scheduling and offer links are the next portal milestone; the staff operations workspace is available through the local administrator demo.</p><div className="patient-card"><Icon name="shield" size={24} /><div><strong>Secure account created</strong><span>{user.email}</span></div></div></main></div>
 }
 
 function Sidebar({ view, setView, user, waitlistCount, onLogout }: { view: View; setView: (view: View) => void; user: User; waitlistCount: number; onLogout: () => Promise<void> }) {
@@ -251,22 +271,24 @@ function Sidebar({ view, setView, user, waitlistCount, onLogout }: { view: View;
   return <aside className="sidebar"><BrandMark compact /><nav>{items.map((item) => <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}><Icon name={item.icon} /><span>{item.label}</span>{item.id === 'waitlist' && <i>{waitlistCount}</i>}</button>)}</nav><div className="sidebar-bottom"><div className="workspace-pill"><span className="avatar">{initials(user.fullName)}</span><div><strong>{user.fullName}</strong><small>{user.roles[0]}</small></div></div><button className="logout-button" title="Sign out" onClick={() => void onLogout()}><Icon name="logout" /></button></div></aside>
 }
 
-function Header({ clinicName, user, onRefresh }: { clinicName: string; user: User; onRefresh: () => void }) {
+function Header({ clinicName, user, onRefresh, onAccount }: { clinicName: string; user: User; onRefresh: () => Promise<void>; onAccount: () => void }) {
+  const [refreshing, setRefreshing] = useState(false)
   const today = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())
-  return <header className="topbar"><div><span className="topbar-clinic">{clinicName}</span><p>{today}</p></div><div className="topbar-actions"><span className="live-status"><i /> Live local data</span><button className="icon-button" onClick={onRefresh} title="Refresh data"><Icon name="refresh" /></button><span className="top-avatar">{initials(user.fullName)}</span></div></header>
+  const refresh = async () => { setRefreshing(true); try { await onRefresh() } finally { setRefreshing(false) } }
+  return <header className="topbar"><div><span className="topbar-clinic">{clinicName}</span><p>{today}</p></div><div className="topbar-actions"><span className="live-status"><i /> Live local data</span><button className={`icon-button ${refreshing ? 'spinning' : ''}`} disabled={refreshing} onClick={() => void refresh()} title="Refresh data" aria-label="Refresh data"><Icon name="refresh" /></button><button className="top-avatar" onClick={onAccount} title="Open account security" aria-label="Open account security">{initials(user.fullName)}</button></div></header>
 }
 
-function Overview({ dashboard, modelStatus, onSelect, onConfirm, onCancel, onAccept }: { dashboard: Dashboard; modelStatus: ModelStatus | null; onSelect: (item: Appointment) => void; onConfirm: (item: Appointment) => void; onCancel: (item: Appointment) => void; onAccept: (offer: Offer) => void }) {
+function Overview({ dashboard, modelStatus, canManageClinic, onViewSchedule, onSelect, onConfirm, onCancel, onAccept }: { dashboard: Dashboard; modelStatus: ModelStatus | null; canManageClinic: boolean; onViewSchedule: () => void; onSelect: (item: Appointment) => void; onConfirm: (item: Appointment) => void; onCancel: (item: Appointment) => void; onAccept: (offer: Offer) => void }) {
   const highRisk = dashboard.appointments.filter((item) => item.riskLevel === 'High')
   return <>
     <section className="page-heading"><div><span className="eyebrow">Operations overview</span><h1>Good morning. Here’s today’s access picture.</h1><p>Prioritize outreach, protect capacity, and move patients into earlier openings.</p></div><span className="model-chip"><Icon name="spark" size={15} /> {modelStatus?.available ? `${modelStatus.modelVersion} live` : 'Baseline fallback live'}</span></section>
     <MetricGrid dashboard={dashboard} />
     <section className="insight-banner"><div className="attendance-ring" style={{ '--value': `${dashboard.metrics.expectedAttendanceRate * 3.6}deg` } as React.CSSProperties}><span>{Math.round(dashboard.metrics.expectedAttendanceRate)}<small>%</small></span></div><div><span className="eyebrow light">Expected attendance</span><h2>Intervention can still move today’s curve.</h2><p>{dashboard.metrics.highRiskToday} appointment{dashboard.metrics.highRiskToday === 1 ? '' : 's'} need attention. Confirmation is the strongest actionable signal in this local baseline.</p></div><div className="risk-legend"><span><i className="low" /> Low risk <strong>{dashboard.appointments.filter((x) => x.riskLevel === 'Low').length}</strong></span><span><i className="medium" /> Medium <strong>{dashboard.appointments.filter((x) => x.riskLevel === 'Medium').length}</strong></span><span><i className="high" /> High risk <strong>{highRisk.length}</strong></span></div></section>
     <div className="dashboard-grid">
-      <section className="panel schedule-panel"><PanelHeading title="Upcoming appointments" subtitle="Next seven days, ordered by arrival time" action="View schedule" /><AppointmentTable appointments={dashboard.appointments.slice(0, 6)} onSelect={onSelect} onConfirm={onConfirm} onCancel={onCancel} /></section>
+      <section className="panel schedule-panel"><PanelHeading title="Upcoming appointments" subtitle="Next seven days, ordered by arrival time" action={{ label: 'View schedule', onClick: onViewSchedule }} /><AppointmentTable appointments={dashboard.appointments.slice(0, 6)} canManageClinic={canManageClinic} onSelect={onSelect} onConfirm={onConfirm} onCancel={onCancel} /></section>
       <aside className="panel attention-panel"><PanelHeading title="Needs attention" subtitle="Highest predicted non-attendance risk" />{highRisk.length === 0 ? <EmptyState icon="check" title="Nothing urgent" text="No high-risk appointments right now." /> : highRisk.slice(0, 3).map((item) => <button className="attention-card" key={item.id} onClick={() => onSelect(item)}><div className="risk-score high">{Math.round(item.riskProbability * 100)}<small>%</small></div><div><strong>{item.patientName}</strong><span>{timeOnly.format(new Date(item.startsAtUtc))} · {item.visitType}</span><small>{item.riskFactors[0]?.label ?? 'Risk signal detected'}</small></div><Icon name="arrow" size={16} /></button>)}</aside>
     </div>
-    <div className="dashboard-grid lower-grid"><section className="panel"><PanelHeading title="Waitlist momentum" subtitle={`${dashboard.metrics.activeWaitlist} patients ready for an earlier visit`} /><WaitlistList entries={dashboard.waitlist.slice(0, 4)} /></section><section className="panel"><PanelHeading title="Open slot offers" subtitle="Time-sensitive opportunities to recover capacity" />{dashboard.offers.length ? dashboard.offers.map((offer) => <OfferCard key={offer.id} offer={offer} onAccept={onAccept} />) : <EmptyState icon="clock" title="No pending offers" text="Cancel an eligible visit to trigger smart matching." />}</section></div>
+    <div className="dashboard-grid lower-grid"><section className="panel"><PanelHeading title="Waitlist momentum" subtitle={`${dashboard.metrics.activeWaitlist} patients ready for an earlier visit`} /><WaitlistList entries={dashboard.waitlist.slice(0, 4)} /></section><section className="panel"><PanelHeading title="Open slot offers" subtitle="Time-sensitive opportunities to recover capacity" />{dashboard.offers.length ? dashboard.offers.map((offer) => <OfferCard key={offer.id} offer={offer} canManageClinic={canManageClinic} onAccept={onAccept} />) : <EmptyState icon="clock" title="No pending offers" text="Cancel an eligible visit to trigger smart matching." />}</section></div>
   </>
 }
 
@@ -280,12 +302,12 @@ function MetricGrid({ dashboard }: { dashboard: Dashboard }) {
   return <section className="metric-grid">{cards.map((card) => <article className={`metric-card ${card.tone}`} key={card.label}><span>{card.label}</span><strong>{card.value}</strong><small>{card.meta}</small><i /></article>)}</section>
 }
 
-function PanelHeading({ title, subtitle, action }: { title: string; subtitle: string; action?: string }) {
-  return <div className="panel-heading"><div><h2>{title}</h2><p>{subtitle}</p></div>{action && <span>{action} <Icon name="arrow" size={14} /></span>}</div>
+function PanelHeading({ title, subtitle, action }: { title: string; subtitle: string; action?: { label: string; onClick: () => void } }) {
+  return <div className="panel-heading"><div><h2>{title}</h2><p>{subtitle}</p></div>{action && <button className="panel-action" onClick={action.onClick}>{action.label} <Icon name="arrow" size={14} /></button>}</div>
 }
 
-function AppointmentTable({ appointments, onSelect, onConfirm, onCancel }: { appointments: Appointment[]; onSelect: (item: Appointment) => void; onConfirm: (item: Appointment) => void; onCancel: (item: Appointment) => void }) {
-  return <div className="appointment-table"><div className="table-head"><span>Time</span><span>Patient</span><span>Visit</span><span>Provider</span><span>Risk</span><span>Status</span><span /></div>{appointments.map((item) => { const active = item.status === 'Scheduled' || item.status === 'Confirmed'; return <div className="appointment-row" key={item.id} role="button" tabIndex={0} onClick={() => onSelect(item)} onKeyDown={(event) => { if (event.key === 'Enter') onSelect(item) }}><div className="time-cell"><strong>{timeOnly.format(new Date(item.startsAtUtc))}</strong><small>{shortDate.format(new Date(item.startsAtUtc))}</small></div><div className="patient-cell"><span className="mini-avatar">{initials(item.patientName)}</span><div><strong>{item.patientName}</strong><small>{item.patientEmail}</small></div></div><div><strong>{item.visitType}</strong><small>{item.locationName}</small></div><div className="provider-cell"><span style={{ background: item.providerColor }}>{item.providerInitials}</span><small>{item.providerName.replace('Dr. ', '')}</small></div><div><RiskPill appointment={item} /></div><div><StatusPill status={item.status} /></div><div className="row-actions" onClick={(event) => event.stopPropagation()}>{active && item.status !== 'Confirmed' && <button title="Confirm appointment" onClick={() => onConfirm(item)}><Icon name="check" /></button>}{active && <button title="Cancel appointment" onClick={() => onCancel(item)}><Icon name="close" /></button>}</div></div>})}</div>
+function AppointmentTable({ appointments, canManageClinic, onSelect, onConfirm, onCancel }: { appointments: Appointment[]; canManageClinic: boolean; onSelect: (item: Appointment) => void; onConfirm: (item: Appointment) => void; onCancel: (item: Appointment) => void }) {
+  return <div className="appointment-table"><div className="table-head"><span>Time</span><span>Patient</span><span>Visit</span><span>Provider</span><span>Risk</span><span>Status</span><span /></div>{appointments.map((item) => { const active = item.status === 'Scheduled' || item.status === 'Confirmed'; return <div className="appointment-row" key={item.id} role="button" tabIndex={0} onClick={() => onSelect(item)} onKeyDown={(event) => { if (event.key === 'Enter') onSelect(item) }}><div className="time-cell"><strong>{timeOnly.format(new Date(item.startsAtUtc))}</strong><small>{shortDate.format(new Date(item.startsAtUtc))}</small></div><div className="patient-cell"><span className="mini-avatar">{initials(item.patientName)}</span><div><strong>{item.patientName}</strong><small>{item.patientEmail}</small></div></div><div><strong>{item.visitType}</strong><small>{item.locationName}</small></div><div className="provider-cell"><span style={{ background: item.providerColor }}>{item.providerInitials}</span><small>{item.providerName.replace('Dr. ', '')}</small></div><div><RiskPill appointment={item} /></div><div><StatusPill status={item.status} /></div><div className="row-actions" onClick={(event) => event.stopPropagation()}>{canManageClinic && active && item.status !== 'Confirmed' && <button title="Confirm appointment" onClick={() => onConfirm(item)}><Icon name="check" /></button>}{canManageClinic && active && <button title="Cancel appointment" onClick={() => onCancel(item)}><Icon name="close" /></button>}</div></div>})}</div>
 }
 
 function RiskPill({ appointment }: { appointment: Appointment }) {
@@ -300,16 +322,16 @@ function WaitlistList({ entries }: { entries: WaitlistEntry[] }) {
   return <div className="waitlist-list">{entries.map((entry, index) => <div key={entry.id}><span className="queue-number">{String(index + 1).padStart(2, '0')}</span><span className="mini-avatar soft">{initials(entry.patientName)}</span><div><strong>{entry.patientName}</strong><small>{entry.visitType} · {entry.preferredProvider ?? 'Any provider'}</small></div><span className={`wait-status ${entry.status.toLowerCase()}`}>{entry.status}</span></div>)}</div>
 }
 
-function OfferCard({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (offer: Offer) => void; onDecline?: (offer: Offer) => void }) {
-  return <div className="offer-card"><div className="offer-icon"><Icon name="clock" /></div><div><span>Expires {timeOnly.format(new Date(offer.expiresAtUtc))}</span><strong>{offer.patientName}</strong><p>{dateTime.format(new Date(offer.startsAtUtc))} with {offer.providerName}</p><div><button className="small-primary" onClick={() => onAccept(offer)}>Accept for patient</button>{onDecline && <button className="small-quiet" onClick={() => onDecline(offer)}>Decline</button>}</div></div></div>
+function OfferCard({ offer, canManageClinic, onAccept, onDecline }: { offer: Offer; canManageClinic: boolean; onAccept: (offer: Offer) => void; onDecline?: (offer: Offer) => void }) {
+  return <div className="offer-card"><div className="offer-icon"><Icon name="clock" /></div><div><span>Expires {timeOnly.format(new Date(offer.expiresAtUtc))}</span><strong>{offer.patientName}</strong><p>{dateTime.format(new Date(offer.startsAtUtc))} with {offer.providerName}</p>{canManageClinic ? <div><button className="small-primary" onClick={() => onAccept(offer)}>Accept for patient</button>{onDecline && <button className="small-quiet" onClick={() => onDecline(offer)}>Decline</button>}</div> : <small className="read-only-note">Scheduler action required</small>}</div></div>
 }
 
-function Schedule({ appointments, onCreate, onSelect, onConfirm, onCancel }: { appointments: Appointment[]; onCreate: () => void; onSelect: (item: Appointment) => void; onConfirm: (item: Appointment) => void; onCancel: (item: Appointment) => void }) {
-  return <><section className="page-heading compact"><div><span className="eyebrow">Clinic schedule</span><h1>Upcoming appointments</h1><p>Review attendance risk and take action before capacity is lost.</p></div><div className="page-actions"><span className="count-chip">{appointments.length} upcoming</span><button className="primary-button" onClick={onCreate}>New appointment <span>+</span></button></div></section><section className="panel full-panel"><AppointmentTable appointments={appointments} onSelect={onSelect} onConfirm={onConfirm} onCancel={onCancel} /></section></>
+function Schedule({ appointments, canManageClinic, onCreate, onSelect, onConfirm, onCancel }: { appointments: Appointment[]; canManageClinic: boolean; onCreate: () => void; onSelect: (item: Appointment) => void; onConfirm: (item: Appointment) => void; onCancel: (item: Appointment) => void }) {
+  return <><section className="page-heading compact"><div><span className="eyebrow">Clinic schedule</span><h1>Upcoming appointments</h1><p>Review attendance risk and take action before capacity is lost.</p></div><div className="page-actions"><span className="count-chip">{appointments.length} upcoming</span>{canManageClinic && <button className="primary-button" onClick={onCreate}>New appointment <span>+</span></button>}</div></section><section className="panel full-panel"><AppointmentTable appointments={appointments} canManageClinic={canManageClinic} onSelect={onSelect} onConfirm={onConfirm} onCancel={onCancel} /></section></>
 }
 
-function WaitlistPanel({ entries, offers, onCreate, onAccept, onDecline }: { entries: WaitlistEntry[]; offers: Offer[]; onCreate: () => void; onAccept: (offer: Offer) => void; onDecline: (offer: Offer) => void }) {
-  return <><section className="page-heading compact"><div><span className="eyebrow">Capacity recovery</span><h1>Smart waitlist</h1><p>Eligible patients are matched by visit type, provider preference, date range, and queue age.</p></div><div className="page-actions"><span className="count-chip">{entries.length} active</span><button className="primary-button" onClick={onCreate}>Add patient <span>+</span></button></div></section><div className="two-column"><section className="panel"><PanelHeading title="Patient queue" subtitle="Oldest eligible request receives the first offer" /><WaitlistList entries={entries} /></section><section className="panel"><PanelHeading title="Pending offers" subtitle="Offers expire after 30 minutes" />{offers.length ? offers.map((offer) => <OfferCard key={offer.id} offer={offer} onAccept={onAccept} onDecline={onDecline} />) : <EmptyState icon="clock" title="No offer in flight" text="When an appointment is cancelled, AccessFlow will match this queue." />}</section></div></>
+function WaitlistPanel({ entries, offers, canManageClinic, onCreate, onAccept, onDecline }: { entries: WaitlistEntry[]; offers: Offer[]; canManageClinic: boolean; onCreate: () => void; onAccept: (offer: Offer) => void; onDecline: (offer: Offer) => void }) {
+  return <><section className="page-heading compact"><div><span className="eyebrow">Capacity recovery</span><h1>Smart waitlist</h1><p>Eligible patients are matched by visit type, provider preference, date range, and queue age.</p></div><div className="page-actions"><span className="count-chip">{entries.length} active</span>{canManageClinic && <button className="primary-button" onClick={onCreate}>Add patient <span>+</span></button>}</div></section><div className="two-column"><section className="panel"><PanelHeading title="Patient queue" subtitle="Oldest eligible request receives the first offer" /><WaitlistList entries={entries} /></section><section className="panel"><PanelHeading title="Pending offers" subtitle="Offers expire after 30 minutes" />{offers.length ? offers.map((offer) => <OfferCard key={offer.id} offer={offer} canManageClinic={canManageClinic} onAccept={onAccept} onDecline={onDecline} />) : <EmptyState icon="clock" title="No offer in flight" text="When an appointment is cancelled, AccessFlow will match this queue." />}</section></div></>
 }
 
 function ModelPanel({ dashboard, modelStatus }: { dashboard: Dashboard; modelStatus: ModelStatus | null }) {
@@ -318,7 +340,7 @@ function ModelPanel({ dashboard, modelStatus }: { dashboard: Dashboard; modelSta
   return <><section className="page-heading compact"><div><span className="eyebrow">Prediction service</span><h1>Model insights</h1><p>Transparent signals, versioned outputs, and human-controlled interventions.</p></div><span className="model-chip"><i /> {modelStatus?.modelVersion ?? 'checking model…'}</span></section><div className="two-column model-columns"><section className="panel model-card"><span className="eyebrow">Current local model</span><h2>{modelLive ? 'ML.NET LightGBM inference is live' : 'Explainable fallback remains active'}</h2><p>{modelLive ? 'A trained LightGBM classifier is loaded by the dedicated .NET inference service. It scores booking lead time, attendance history, confirmation state, and appointment hour while the API preserves human-readable intervention factors.' : 'The API automatically uses its deterministic logistic baseline when the model process is unavailable. This keeps scheduling operational while surfacing the serving state to staff.'}</p><div className="model-facts"><div><span>Model</span><strong>{modelStatus?.modelVersion ?? 'Loading'}</strong></div><div><span>Thresholds</span><strong>28% · 55%</strong></div><div><span>Serving</span><strong>{modelStatus?.servingMode ?? 'Checking…'}</strong></div><div><span>Fallback</span><strong>Automatic · deterministic</strong></div><div><span>Data store</span><strong>PostgreSQL · EF Core</strong></div></div></section><section className="panel distribution-card"><PanelHeading title="Upcoming risk distribution" subtitle="Live scores from the next seven days" />{distribution.map((item) => <div className="distribution-row" key={item.level}><span>{item.level}</span><div><i className={item.level.toLowerCase()} style={{ width: `${Math.max(7, item.count / Math.max(1, dashboard.appointments.length) * 100)}%` }} /></div><strong>{item.count}</strong></div>)}<p className="model-note"><Icon name="shield" size={17} /> Predictions support staff decisions; they never cancel, deny, or overbook automatically.</p></section></div></>
 }
 
-function AccountPanel({ user, onUseReset }: { user: User; onUseReset: (email: string, token: string) => void }) {
+function AccountPanel({ user, onLogout, onUseReset }: { user: User; onLogout: () => Promise<void>; onUseReset: (email: string, token: string) => void }) {
   const [sessions, setSessions] = useState<Session[]>([])
   const [messages, setMessages] = useState<DemoEmail[]>([])
   const [busy, setBusy] = useState<string | null>(null)
@@ -366,13 +388,15 @@ function AccountPanel({ user, onUseReset }: { user: User; onUseReset: (email: st
     }
   }
 
-  return <><section className="page-heading compact"><div><span className="eyebrow">Account security</span><h1>Sessions & local inbox</h1><p>Review signed-in devices and exercise the complete password-recovery workflow.</p></div><button className="secondary-button" onClick={() => void load()}><Icon name="refresh" /> Refresh</button></section>{error && <div className="form-message error">{error}</div>}{notice && <div className="form-message success">{notice}</div>}<div className="two-column account-columns"><section className="panel account-card"><div className="account-card-heading"><div><span className="eyebrow">Active sessions</span><h2>{user.fullName}</h2><p>{user.email}</p></div><span className="security-mark"><Icon name="shield" /></span></div><div className="session-list">{sessions.map((session) => <div className="session-row" key={session.id}><span className="session-icon"><Icon name="shield" size={16} /></span><div><strong>{session.device}{session.isCurrent && <i>Current</i>}</strong><span>{session.ipAddress} · Last active {dateTime.format(new Date(session.lastSeenAtUtc))}</span><small>Created {dateTime.format(new Date(session.createdAtUtc))}</small></div>{session.isCurrent ? <span className="current-session">This device</span> : <button className="small-quiet" disabled={busy === session.id} onClick={() => void revoke(session)}>{busy === session.id ? 'Revoking…' : 'Revoke'}</button>}</div>)}</div><button className="danger-button" disabled={busy === 'others' || sessions.every((session) => session.isCurrent)} onClick={() => void revokeOthers()}>{busy === 'others' ? 'Revoking…' : 'Revoke all other sessions'}</button></section><section className="panel account-card"><div className="account-card-heading"><div><span className="eyebrow">Local demo inbox</span><h2>Security messages</h2><p>Tokens are exposed here only for the synthetic local environment.</p></div><span className="security-mark"><Icon name="mail" /></span></div><div className="inbox-list">{messages.length === 0 ? <EmptyState icon="mail" title="Inbox is empty" text="Request a password reset to create a local security message." /> : messages.slice(0, 8).map((message) => <article className="email-row" key={message.id}><div><span>{message.recipient}</span><small>{dateTime.format(new Date(message.createdAtUtc))}</small></div><strong>{message.subject}</strong><p>{message.body}</p>{message.actionToken && <button className="small-primary" onClick={() => onUseReset(message.recipient, message.actionToken!)}>Use password-reset action</button>}</article>)}</div></section></div></>
+  return <><section className="page-heading compact"><div><span className="eyebrow">Account security</span><h1>Sessions & local inbox</h1><p>Review signed-in devices and exercise the complete password-recovery workflow.</p></div><div className="page-actions"><button className="secondary-button" onClick={() => void load()}><Icon name="refresh" /> Refresh</button><button className="secondary-button" onClick={() => void onLogout()}><Icon name="logout" /> Sign out</button></div></section>{error && <div className="form-message error">{error}</div>}{notice && <div className="form-message success">{notice}</div>}<div className="two-column account-columns"><section className="panel account-card"><div className="account-card-heading"><div><span className="eyebrow">Active sessions</span><h2>{user.fullName}</h2><p>{user.email}</p></div><span className="security-mark"><Icon name="shield" /></span></div><div className="session-list">{sessions.map((session) => <div className="session-row" key={session.id}><span className="session-icon"><Icon name="shield" size={16} /></span><div><strong>{session.device}{session.isCurrent && <i>Current</i>}</strong><span>{session.ipAddress} · Last active {dateTime.format(new Date(session.lastSeenAtUtc))}</span><small>Created {dateTime.format(new Date(session.createdAtUtc))}</small></div>{session.isCurrent ? <span className="current-session">This device</span> : <button className="small-quiet" disabled={busy === session.id} onClick={() => void revoke(session)}>{busy === session.id ? 'Revoking…' : 'Revoke'}</button>}</div>)}</div><button className="danger-button" disabled={busy === 'others' || sessions.every((session) => session.isCurrent)} onClick={() => void revokeOthers()}>{busy === 'others' ? 'Revoking…' : 'Revoke all other sessions'}</button></section><section className="panel account-card"><div className="account-card-heading"><div><span className="eyebrow">Local demo inbox</span><h2>Security messages</h2><p>Tokens are exposed here only for the synthetic local environment.</p></div><span className="security-mark"><Icon name="mail" /></span></div><div className="inbox-list">{messages.length === 0 ? <EmptyState icon="mail" title="Inbox is empty" text="Request a password reset to create a local security message." /> : messages.slice(0, 8).map((message) => <article className="email-row" key={message.id}><div><span>{message.recipient}</span><small>{dateTime.format(new Date(message.createdAtUtc))}</small></div><strong>{message.subject}</strong><p>{message.body}</p>{message.actionToken && <button className="small-primary" onClick={() => onUseReset(message.recipient, message.actionToken!)}>Use password-reset action</button>}</article>)}</div></section></div></>
 }
 
-function RiskDrawer({ appointment, onClose, onConfirm, onReschedule, onCheckIn, onComplete, onNoShow }: { appointment: Appointment; onClose: () => void; onConfirm: () => void; onReschedule: () => void; onCheckIn: () => void; onComplete: () => void; onNoShow: () => void }) {
+function RiskDrawer({ appointment, canManageClinic, onClose, onConfirm, onReschedule, onCancel, onCheckIn, onComplete, onNoShow }: { appointment: Appointment; canManageClinic: boolean; onClose: () => void; onConfirm: () => void; onReschedule: () => void; onCancel: () => void; onCheckIn: () => void; onComplete: () => void; onNoShow: () => void }) {
   const active = appointment.status === 'Scheduled' || appointment.status === 'Confirmed'
-  const canMarkNoShow = active && new Date(appointment.startsAtUtc) <= new Date()
-  return <div className="drawer-backdrop" onMouseDown={onClose}><aside className="risk-drawer" onMouseDown={(event) => event.stopPropagation()}><button className="drawer-close" onClick={onClose}><Icon name="close" /></button><span className="eyebrow">Prediction detail</span><div className="drawer-person"><span className="large-avatar">{initials(appointment.patientName)}</span><div><h2>{appointment.patientName}</h2><p>{appointment.visitType} · {dateTime.format(new Date(appointment.startsAtUtc))}</p></div></div><div className={`risk-hero ${appointment.riskLevel.toLowerCase()}`}><div><span>Non-attendance risk</span><strong>{Math.round(appointment.riskProbability * 100)}<small>%</small></strong></div><RiskPill appointment={appointment} /></div><section className="factor-section"><h3>Why this score</h3><p>Signals are directional explanations, not clinical judgments.</p>{appointment.riskFactors.map((factor) => <div className="factor-row" key={factor.label}><span className={factor.impact}><Icon name={factor.impact === 'decreases' ? 'check' : 'arrow'} size={15} /></span><div><strong>{factor.label}</strong><p>{factor.detail}</p></div><small>{factor.impact}</small></div>)}</section><div className="model-version"><Icon name="spark" /><div><span>Model version</span><strong>{appointment.modelVersion}</strong></div></div><div className="drawer-actions">{active && appointment.status !== 'Confirmed' && <button className="primary-button full" onClick={onConfirm}>Mark patient confirmed <Icon name="check" /></button>}{active && <><button className="secondary-button full" onClick={onCheckIn}>Check patient in</button><button className="secondary-button full" onClick={onReschedule}>Reschedule visit</button></>}{appointment.status === 'CheckedIn' && <button className="primary-button full" onClick={onComplete}>Complete visit <Icon name="check" /></button>}{canMarkNoShow && <button className="danger-button full" onClick={onNoShow}>Mark no-show</button>}</div><button className="secondary-button full" onClick={onClose}>Close details</button></aside></div>
+  const now = Date.now()
+  const canCheckIn = active && now >= new Date(appointment.startsAtUtc).getTime() - 4 * 60 * 60 * 1000 && now <= new Date(appointment.endsAtUtc).getTime() + 2 * 60 * 60 * 1000
+  const canMarkNoShow = active && new Date(appointment.startsAtUtc).getTime() <= now
+  return <div className="drawer-backdrop" onMouseDown={onClose}><aside className="risk-drawer" onMouseDown={(event) => event.stopPropagation()}><button className="drawer-close" onClick={onClose}><Icon name="close" /></button><span className="eyebrow">Prediction detail</span><div className="drawer-person"><span className="large-avatar">{initials(appointment.patientName)}</span><div><h2>{appointment.patientName}</h2><p>{appointment.visitType} · {dateTime.format(new Date(appointment.startsAtUtc))}</p></div></div><div className={`risk-hero ${appointment.riskLevel.toLowerCase()}`}><div><span>Non-attendance risk</span><strong>{Math.round(appointment.riskProbability * 100)}<small>%</small></strong></div><RiskPill appointment={appointment} /></div><section className="factor-section"><h3>Why this score</h3><p>Signals are directional explanations, not clinical judgments.</p>{appointment.riskFactors.map((factor) => <div className="factor-row" key={factor.label}><span className={factor.impact}><Icon name={factor.impact === 'decreases' ? 'check' : 'arrow'} size={15} /></span><div><strong>{factor.label}</strong><p>{factor.detail}</p></div><small>{factor.impact}</small></div>)}</section><div className="model-version"><Icon name="spark" /><div><span>Model version</span><strong>{appointment.modelVersion}</strong></div></div>{canManageClinic ? <div className="drawer-actions">{active && appointment.status !== 'Confirmed' && <button className="primary-button full" onClick={onConfirm}>Mark patient confirmed <Icon name="check" /></button>}{canCheckIn && <button className="secondary-button full" onClick={onCheckIn}>Check patient in</button>}{active && <button className="secondary-button full" onClick={onReschedule}>Reschedule visit</button>}{appointment.status === 'CheckedIn' && <button className="primary-button full" onClick={onComplete}>Complete visit <Icon name="check" /></button>}{canMarkNoShow && <button className="danger-button full" onClick={onNoShow}>Mark no-show</button>}{active && <button className="danger-button full" onClick={onCancel}>Cancel appointment</button>}</div> : <p className="form-note">Read-only clinical access. Scheduling changes require an administrator or scheduler.</p>}<button className="secondary-button full" onClick={onClose}>Close details</button></aside></div>
 }
 
 function AppointmentModal({ onClose, onCreated }: { onClose: () => void; onCreated: (message: string) => void }) {
@@ -477,12 +501,34 @@ function RescheduleModal({ appointment, onClose, onCreated }: { appointment: App
   return <ModalFrame title="Reschedule visit" subtitle={`${appointment.patientName} · ${appointment.visitType}`} onClose={onClose}><form onSubmit={(event) => void submit(event)}><Field label="New start time"><input type="datetime-local" value={startsAt} min={toLocalInputValue(new Date())} onChange={(event) => setStartsAt(event.target.value)} required /></Field><p className="form-note">Rescheduling resets patient confirmation and recalculates non-attendance risk.</p>{error && <div className="form-message error">{error}</div>}<FormActions busy={busy} submitLabel="Save new time" onClose={onClose} /></form></ModalFrame>
 }
 
+function CancelAppointmentModal({ appointment, onClose, onCancelled }: { appointment: Appointment; onClose: () => void; onCancelled: (message: string) => void }) {
+  const [reason, setReason] = useState('Patient requested cancellation')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await api.cancelAppointment(appointment.id, reason)
+      onCancelled(result.message)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The appointment could not be cancelled.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <ModalFrame title="Cancel appointment" subtitle={`${appointment.patientName} · ${dateTime.format(new Date(appointment.startsAtUtc))}`} onClose={onClose}><form onSubmit={(event) => void submit(event)}><Field label="Cancellation reason"><textarea value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={300} rows={4} /></Field><p className="form-note">Cancelling this visit may offer the recovered time to the oldest eligible waitlist patient.</p>{error && <div className="form-message error">{error}</div>}<FormActions busy={busy} submitLabel="Cancel appointment" onClose={onClose} tone="danger" /></form></ModalFrame>
+}
+
 function ModalFrame({ title, subtitle, onClose, children }: { title: string; subtitle: string; onClose: () => void; children: ReactNode }) {
   return <div className="modal-backdrop" onMouseDown={onClose}><section className="form-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" onMouseDown={(event) => event.stopPropagation()}><button className="drawer-close" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" /></button><div className="modal-heading"><span className="eyebrow">Clinic operations</span><h2 id="modal-title">{title}</h2><p>{subtitle}</p></div>{children}</section></div>
 }
 
-function FormActions({ busy, submitLabel, onClose }: { busy: boolean; submitLabel: string; onClose: () => void }) {
-  return <div className="form-actions"><button className="secondary-button" type="button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? 'Saving…' : submitLabel}</button></div>
+function FormActions({ busy, submitLabel, onClose, tone = 'primary' }: { busy: boolean; submitLabel: string; onClose: () => void; tone?: 'primary' | 'danger' }) {
+  return <div className="form-actions"><button className="secondary-button" type="button" onClick={onClose} disabled={busy}>Back</button><button className={tone === 'danger' ? 'danger-button' : 'primary-button'} disabled={busy}>{busy ? 'Saving…' : submitLabel}</button></div>
 }
 
 function EmptyState({ icon, title, text }: { icon: IconName; title: string; text: string }) {

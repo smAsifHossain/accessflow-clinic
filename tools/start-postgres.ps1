@@ -18,4 +18,25 @@ if ($LASTEXITCODE -eq 0) {
 }
 
 $postgresLog = Join-Path $repositoryRoot ".tools\postgres.log"
-& $postgresControl -D $dataDirectory -l $postgresLog -w start | Out-Host
+$startArguments = "-D `"$dataDirectory`" -l `"$postgresLog`" -w start"
+$startProcess = Start-Process `
+    -FilePath $postgresControl `
+    -ArgumentList $startArguments `
+    -WindowStyle Hidden `
+    -PassThru
+
+$ready = $false
+$deadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
+while ([DateTimeOffset]::UtcNow -lt $deadline) {
+    & (Join-Path $runtimeDirectory "bin\pg_isready.exe") --host=127.0.0.1 --port=54329 *> $null
+    if ($LASTEXITCODE -eq 0) {
+        $ready = $true
+        break
+    }
+    if ($startProcess.HasExited -and $startProcess.ExitCode -ne 0) { break }
+    Start-Sleep -Milliseconds 250
+}
+if (-not $ready) {
+    throw "PostgreSQL failed to become ready. Check $postgresLog."
+}
+Write-Host "PostgreSQL started."

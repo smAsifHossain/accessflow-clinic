@@ -43,7 +43,27 @@ $postgresControl = Join-Path $runtimeDirectory "bin\pg_ctl.exe"
 $postgresLog = Join-Path $toolsDirectory "postgres.log"
 & $postgresControl -D $dataDirectory status *> $null
 if ($LASTEXITCODE -ne 0) {
-    & $postgresControl -D $dataDirectory -l $postgresLog -w start | Out-Host
+    $startArguments = "-D `"$dataDirectory`" -l `"$postgresLog`" -w start"
+    $startProcess = Start-Process `
+        -FilePath $postgresControl `
+        -ArgumentList $startArguments `
+        -WindowStyle Hidden `
+        -PassThru
+
+    $ready = $false
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
+    while ([DateTimeOffset]::UtcNow -lt $deadline) {
+        & (Join-Path $runtimeDirectory "bin\pg_isready.exe") --host=127.0.0.1 --port=$Port *> $null
+        if ($LASTEXITCODE -eq 0) {
+            $ready = $true
+            break
+        }
+        if ($startProcess.HasExited -and $startProcess.ExitCode -ne 0) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not $ready) {
+        throw "PostgreSQL failed to become ready. Check $postgresLog."
+    }
 }
 
 $env:PGPASSWORD = "accessflow-local-only"
