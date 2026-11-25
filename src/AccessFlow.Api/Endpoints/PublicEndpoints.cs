@@ -4,6 +4,7 @@ using AccessFlow.Contracts;
 using AccessFlow.Domain;
 using AccessFlow.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace AccessFlow.Api.Endpoints;
 
@@ -39,7 +40,10 @@ internal static class PublicEndpoints
         }
 
         var occupied = await db.Appointments.AnyAsync(x =>
-            x.ProviderId == offer.ProviderId && x.StartsAtUtc == offer.StartsAtUtc && x.Status != AppointmentStatus.Cancelled);
+            x.ProviderId == offer.ProviderId
+            && x.Status != AppointmentStatus.Cancelled
+            && x.StartsAtUtc < offer.EndsAtUtc
+            && x.EndsAtUtc > offer.StartsAtUtc);
         if (occupied)
         {
             offer.Status = OfferStatus.Expired;
@@ -70,7 +74,24 @@ internal static class PublicEndpoints
         offer.Status = OfferStatus.Accepted;
         offer.RespondedAtUtc = DateTimeOffset.UtcNow;
         offer.WaitlistEntry.Status = WaitlistStatus.Booked;
-        await db.SaveChangesAsync();
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateException exception) when (IsScheduleCollision(exception))
+        {
+            await transaction.RollbackAsync();
+            db.ChangeTracker.Clear();
+
+            var conflictedOffer = await db.SlotOffers
+                .Include(x => x.WaitlistEntry)
+                .SingleAsync(x => x.PublicToken == token);
+            conflictedOffer.Status = OfferStatus.Expired;
+            conflictedOffer.RespondedAtUtc = DateTimeOffset.UtcNow;
+            conflictedOffer.WaitlistEntry!.Status = WaitlistStatus.Active;
+            await db.SaveChangesAsync();
+            return Results.Conflict(new { message = "The slot was just taken. Your waitlist request is active again." });
+        }
         await transaction.CommitAsync();
         return Results.Ok(new MessageResponse("Slot accepted and appointment confirmed."));
     }
@@ -98,4 +119,10 @@ internal static class PublicEndpoints
             .ToListAsync();
         return Results.Ok(messages);
     }
+
+    private static bool IsScheduleCollision(DbUpdateException exception) =>
+        exception.InnerException is PostgresException postgres
+        && (postgres.SqlState == PostgresErrorCodes.ExclusionViolation
+            || postgres.SqlState == PostgresErrorCodes.UniqueViolation
+            && postgres.ConstraintName == "IX_Appointments_ProviderId_StartsAtUtc");
 }

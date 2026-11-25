@@ -31,6 +31,7 @@ pnpm-debug.log*
 uploads/
 artifacts/local/
 artifacts/models/
+artifacts/screenshots/
 **/data/keys/
 
 # IDE and OS

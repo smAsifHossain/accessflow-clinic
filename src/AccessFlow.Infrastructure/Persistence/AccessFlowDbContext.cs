@@ -2,7 +2,6 @@ using AccessFlow.Domain;
 using AccessFlow.Infrastructure.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace AccessFlow.Infrastructure.Persistence;
 
@@ -32,12 +31,15 @@ public sealed class AccessFlowDbContext(DbContextOptions<AccessFlowDbContext> op
         builder.Entity<VisitType>().Property(x => x.Name).HasMaxLength(120);
         builder.Entity<PatientProfile>().Property(x => x.FullName).HasMaxLength(160);
         builder.Entity<PatientProfile>().Property(x => x.Email).HasMaxLength(256);
-        builder.Entity<PatientProfile>().HasIndex(x => new { x.ClinicId, x.Email });
+        builder.Entity<PatientProfile>().HasIndex(x => new { x.ClinicId, x.Email }).IsUnique();
 
         builder.Entity<Appointment>().Property(x => x.Status).HasConversion<string>();
         builder.Entity<Appointment>().Property(x => x.RiskLevel).HasConversion<string>();
+        builder.Entity<Appointment>().Property(x => x.RiskFactorsJson).HasColumnType("jsonb");
         builder.Entity<Appointment>().HasIndex(x => new { x.ClinicId, x.StartsAtUtc });
-        builder.Entity<Appointment>().HasIndex(x => new { x.ProviderId, x.StartsAtUtc });
+        builder.Entity<Appointment>().HasIndex(x => new { x.ProviderId, x.StartsAtUtc })
+            .IsUnique()
+            .HasFilter("\"Status\" <> 'Cancelled'");
 
         builder.Entity<WaitlistEntry>().Property(x => x.Status).HasConversion<string>();
         builder.Entity<WaitlistEntry>().HasIndex(x => new { x.ClinicId, x.Status, x.VisitTypeId });
@@ -45,16 +47,5 @@ public sealed class AccessFlowDbContext(DbContextOptions<AccessFlowDbContext> op
         builder.Entity<SlotOffer>().HasIndex(x => x.PublicToken).IsUnique();
         builder.Entity<UserSession>().HasIndex(x => x.TokenHash).IsUnique();
         builder.Entity<DemoEmailMessage>().HasIndex(x => new { x.Recipient, x.CreatedAtUtc });
-
-        // SQLite has no native DateTimeOffset type. The binary UTC representation keeps
-        // expiry and schedule comparisons server-side while production can use timestamptz.
-        var dateTimeOffsetConverter = new DateTimeOffsetToBinaryConverter();
-        foreach (var property in builder.Model.GetEntityTypes().SelectMany(x => x.GetProperties()))
-        {
-            if (property.ClrType == typeof(DateTimeOffset) || property.ClrType == typeof(DateTimeOffset?))
-            {
-                property.SetValueConverter(dateTimeOffsetConverter);
-            }
-        }
     }
 }

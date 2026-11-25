@@ -14,15 +14,18 @@ var dataDirectory = Path.Combine(builder.Environment.ContentRootPath, "data");
 Directory.CreateDirectory(dataDirectory);
 var keyDirectory = Path.Combine(dataDirectory, "keys");
 Directory.CreateDirectory(keyDirectory);
-var connectionString = builder.Configuration.GetConnectionString("AccessFlow")
-    ?? $"Data Source={Path.Combine(dataDirectory, "accessflow-local.db")}";
 
 builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi();
 builder.Services.AddDataProtection()
     .SetApplicationName("AccessFlow.Local")
     .PersistKeysToFileSystem(new DirectoryInfo(keyDirectory));
-builder.Services.AddDbContext<AccessFlowDbContext>(options => options.UseSqlite(connectionString));
+builder.Services.AddDbContext<AccessFlowDbContext>((services, options) =>
+{
+    var connectionString = services.GetRequiredService<IConfiguration>().GetConnectionString("AccessFlow")
+        ?? throw new InvalidOperationException("ConnectionStrings:AccessFlow must point to PostgreSQL.");
+    options.UseNpgsql(connectionString);
+});
 builder.Services.AddHttpClient<ResilientRiskScoringService>(client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["ModelInference:BaseUrl"] ?? "http://127.0.0.1:5200/");

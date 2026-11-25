@@ -5,6 +5,7 @@ using AccessFlow.Contracts;
 using AccessFlow.Domain;
 using AccessFlow.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace AccessFlow.Api.Endpoints;
 
@@ -68,6 +69,16 @@ internal static class SchedulingEndpoints
                 Phone = NormalizeOptional(request.PatientPhone)
             };
             db.Patients.Add(patient);
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateException exception) when (IsDuplicatePatient(exception))
+            {
+                db.ChangeTracker.Clear();
+                patient = await db.Patients.SingleAsync(x =>
+                    x.ClinicId == provider.ClinicId && x.Email == normalizedEmail);
+            }
         }
 
         var bookedAt = DateTimeOffset.UtcNow;
@@ -88,7 +99,14 @@ internal static class SchedulingEndpoints
             RiskFactorsJson = JsonSerializer.Serialize(score.Factors)
         };
         db.Appointments.Add(appointment);
-        await db.SaveChangesAsync();
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateException exception) when (IsScheduleCollision(exception))
+        {
+            return Results.Conflict(new { message = "That provider already has an appointment during this time." });
+        }
         await db.Entry(appointment).Reference(x => x.Provider).LoadAsync();
         await db.Entry(appointment).Reference(x => x.VisitType).LoadAsync();
         await db.Entry(appointment).Reference(x => x.Location).LoadAsync();
@@ -162,7 +180,14 @@ internal static class SchedulingEndpoints
             appointment.Patient!.PriorAppointments,
             appointment.Patient.PriorNoShows,
             confirmed: false));
-        await db.SaveChangesAsync();
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateException exception) when (IsScheduleCollision(exception))
+        {
+            return Results.Conflict(new { message = "That provider already has an appointment during this time." });
+        }
         return Results.Ok(new MessageResponse("Appointment rescheduled. Confirmation and risk score were refreshed."));
     }
 
@@ -348,4 +373,17 @@ internal static class SchedulingEndpoints
     }
 
     private static string? NormalizeOptional(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static bool IsScheduleCollision(DbUpdateException exception) =>
+        exception.InnerException is PostgresException postgres
+        && (postgres.SqlState == PostgresErrorCodes.ExclusionViolation
+            || postgres.SqlState == PostgresErrorCodes.UniqueViolation
+            && postgres.ConstraintName == "IX_Appointments_ProviderId_StartsAtUtc");
+
+    private static bool IsDuplicatePatient(DbUpdateException exception) =>
+        exception.InnerException is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            ConstraintName: "IX_Patients_ClinicId_Email"
+        };
 }
